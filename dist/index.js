@@ -21404,7 +21404,7 @@ const PnpmWorkspaceSchema = /* @__PURE__ */ object({ packages: /* @__PURE__ */ o
 // src/core/Markdown.ts
 const MAX_COMMENT_LENGTH = 65e3;
 function sanitizeCommentId(commentId) {
-	const cleaned = commentId.replaceAll("--", "-").replaceAll("<", "").replaceAll(">", "").replace(/[\r\n]+/g, " ").trim();
+	const cleaned = commentId.replaceAll("<", "").replaceAll(">", "").replace(/[\r\n]+/g, " ").replace(/-{2,}/g, "-").trim();
 	return cleaned.length > 0 ? cleaned : "default";
 }
 function buildMarker(commentId) {
@@ -31629,7 +31629,8 @@ async function run() {
 		});
 	}, { logger });
 	const report = compare(headMeasurements, baseMeasurements, { baseRef: resolvedBaseSha ?? baseRef });
-	if (report.packages.length === 0) logger.warning("No packages with size-limit configuration were found. Check the \"packages\" and \"working-directory\" inputs.");
+	const explicitPackagesUnmatched = inputs.packages.trim() !== "" && inputs.packages.trim().toLowerCase() !== "auto" && report.packages.length === 0;
+	if (report.packages.length === 0 && !explicitPackagesUnmatched) logger.warning("No packages with size-limit configuration were found. Check the \"packages\" and \"working-directory\" inputs.");
 	const summaryMarkdown = render(report, { includeMarker: false });
 	await summary.addRaw(summaryMarkdown).write();
 	const prNumber = eventPayload.pull_request?.number;
@@ -31652,11 +31653,12 @@ async function run() {
 			logger
 		});
 	} else logger.info("Not running in a pull_request context; skipping PR comment.");
-	setOutput("passed", String(report.passed));
+	setOutput("passed", String(report.passed && !explicitPackagesUnmatched));
 	setOutput("has-changes", String(report.hasChanges));
 	setOutput("report-json", JSON.stringify(report));
 	setOutput("pr-comment-id", prCommentId !== void 0 ? String(prCommentId) : "");
-	if (inputs.failOnLimit && !report.passed) setFailed(`Size limit exceeded in ${report.failedEntries} of ${report.totalEntries} entr${report.totalEntries === 1 ? "y" : "ies"}.`);
+	if (explicitPackagesUnmatched) setFailed("No packages with size-limit configuration matched the explicit \"packages\" input.");
+	else if (inputs.failOnLimit && !report.passed) setFailed(`Size limit exceeded in ${report.failedEntries} of ${report.totalEntries} entr${report.totalEntries === 1 ? "y" : "ies"}.`);
 }
 // src/index.ts
 if (!process.env.VITEST) run().catch((error) => {

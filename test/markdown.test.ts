@@ -8,6 +8,8 @@ describe('Markdown.buildMarker', () => {
       '<!-- size-limit-action:id=foo - script -->',
     );
     expect(Markdown.buildMarker('a--b')).toBe('<!-- size-limit-action:id=a-b -->');
+    expect(Markdown.buildMarker('foo----bar')).toBe('<!-- size-limit-action:id=foo-bar -->');
+    expect(Markdown.buildMarker('foo-<-bar')).toBe('<!-- size-limit-action:id=foo-bar -->');
   });
 });
 

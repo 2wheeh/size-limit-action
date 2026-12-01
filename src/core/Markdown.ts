@@ -4,10 +4,10 @@ export const MAX_COMMENT_LENGTH = 65_000;
 
 function sanitizeCommentId(commentId: string): string {
   const cleaned = commentId
-    .replaceAll('--', '-')
     .replaceAll('<', '')
     .replaceAll('>', '')
     .replace(/[\r\n]+/g, ' ')
+    .replace(/-{2,}/g, '-')
     .trim();
   return cleaned.length > 0 ? cleaned : 'default';
 }

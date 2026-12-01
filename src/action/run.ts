@@ -104,7 +104,11 @@ export async function run(): Promise<void> {
     baseRef: resolvedBaseSha ?? baseRef,
   });
 
-  if (report.packages.length === 0) {
+  const isExplicitPackages =
+    inputs.packages.trim() !== '' && inputs.packages.trim().toLowerCase() !== 'auto';
+  const explicitPackagesUnmatched = isExplicitPackages && report.packages.length === 0;
+
+  if (report.packages.length === 0 && !explicitPackagesUnmatched) {
     logger.warning(
       'No packages with size-limit configuration were found. Check the "packages" and "working-directory" inputs.',
     );
@@ -141,13 +145,17 @@ export async function run(): Promise<void> {
   }
 
   // 6. Set action outputs
-  core.setOutput('passed', String(report.passed));
+  core.setOutput('passed', String(report.passed && !explicitPackagesUnmatched));
   core.setOutput('has-changes', String(report.hasChanges));
   core.setOutput('report-json', JSON.stringify(report));
   core.setOutput('pr-comment-id', prCommentId !== undefined ? String(prCommentId) : '');
 
-  // 7. Fail if budget exceeded and fail-on-limit is enabled
-  if (inputs.failOnLimit && !report.passed) {
+  // 7. Fail if explicit packages matched nothing, or if budget exceeded and fail-on-limit is enabled
+  if (explicitPackagesUnmatched) {
+    core.setFailed(
+      'No packages with size-limit configuration matched the explicit "packages" input.',
+    );
+  } else if (inputs.failOnLimit && !report.passed) {
     core.setFailed(
       `Size limit exceeded in ${report.failedEntries} of ${report.totalEntries} entr${report.totalEntries === 1 ? 'y' : 'ies'}.`,
     );
