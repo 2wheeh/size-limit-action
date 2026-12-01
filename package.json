@@ -16,7 +16,8 @@
     "lint": "vp lint",
     "fmt": "vp fmt",
     "changeset": "changeset",
-    "version": "changeset version && pnpm build"
+    "version": "changeset version && pnpm build",
+    "release": "node scripts/release.mjs"
   },
   "dependencies": {
     "@actions/core": "^3.0.1",
