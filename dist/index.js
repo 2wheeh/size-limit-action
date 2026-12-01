@@ -10,7 +10,7 @@ import * as events from "events";
 import { StringDecoder } from "string_decoder";
 import * as child from "child_process";
 import { setTimeout as setTimeout$1 } from "timers";
-import { access, mkdtemp, readFile, realpath as realpath$1, rm } from "node:fs/promises";
+import { access, mkdtemp, open, readFile, readdir as readdir$1, realpath as realpath$1, rm } from "node:fs/promises";
 import path from "node:path";
 import os$1 from "node:os";
 import { fileURLToPath } from "url";
@@ -16507,7 +16507,7 @@ var __awaiter$6 = function(thisArg, _arguments, P, generator) {
 		step((generator = generator.apply(thisArg, _arguments || [])).next());
 	});
 };
-const { chmod, copyFile, lstat, mkdir, open, readdir: readdir$1, rename, rm: rm$1, rmdir, stat: stat$1, symlink, unlink } = fs.promises;
+const { chmod, copyFile, lstat, mkdir, open: open$1, readdir: readdir$2, rename, rm: rm$1, rmdir, stat: stat$1, symlink, unlink } = fs.promises;
 const IS_WINDOWS$1 = process.platform === "win32";
 fs.constants.O_RDONLY;
 function exists(fsPath) {
@@ -16565,7 +16565,7 @@ function tryGetExecutablePath(filePath, extensions) {
 					try {
 						const directory = path$1.dirname(filePath);
 						const upperName = path$1.basename(filePath).toUpperCase();
-						for (const actualName of yield readdir$1(directory)) if (upperName === actualName.toUpperCase()) {
+						for (const actualName of yield readdir$2(directory)) if (upperName === actualName.toUpperCase()) {
 							filePath = path$1.join(directory, actualName);
 							break;
 						}
@@ -21395,10 +21395,26 @@ const SizeLimitOutputSchema = /* @__PURE__ */ union([/* @__PURE__ */ object({ er
 }))]);
 // src/schemas/workspace.ts
 const NonEmptyTrimmedStringSchema = /* @__PURE__ */ pipe(/* @__PURE__ */ string(), /* @__PURE__ */ trim(), /* @__PURE__ */ nonEmpty());
+const PackageManagerNameSchema = /* @__PURE__ */ picklist([
+	"pnpm",
+	"npm",
+	"yarn",
+	"bun"
+]);
+const DevEngineEntrySchema = /* @__PURE__ */ object({
+	name: NonEmptyTrimmedStringSchema,
+	version: /* @__PURE__ */ fallback(/* @__PURE__ */ optional(NonEmptyTrimmedStringSchema), void 0)
+});
+const DevEnginesPackageManagerSchema = /* @__PURE__ */ union([DevEngineEntrySchema, /* @__PURE__ */ pipe(/* @__PURE__ */ array(/* @__PURE__ */ unknown()), /* @__PURE__ */ transform((items) => items.flatMap((item) => {
+	const result = /* @__PURE__ */ safeParse(DevEngineEntrySchema, item);
+	return result.success ? [result.output] : [];
+})))]);
 const WorkspacePatternsSchema = /* @__PURE__ */ pipe(/* @__PURE__ */ array(/* @__PURE__ */ fallback(/* @__PURE__ */ pipe(/* @__PURE__ */ string(), /* @__PURE__ */ trim()), "")), /* @__PURE__ */ transform((items) => items.filter((item) => item.length > 0)));
 const PackageJsonSchema = /* @__PURE__ */ object({
 	name: /* @__PURE__ */ fallback(/* @__PURE__ */ optional(NonEmptyTrimmedStringSchema), void 0),
 	"size-limit": /* @__PURE__ */ optional(/* @__PURE__ */ unknown()),
+	packageManager: /* @__PURE__ */ fallback(/* @__PURE__ */ optional(NonEmptyTrimmedStringSchema), void 0),
+	devEngines: /* @__PURE__ */ fallback(/* @__PURE__ */ optional(/* @__PURE__ */ object({ packageManager: /* @__PURE__ */ fallback(/* @__PURE__ */ optional(DevEnginesPackageManagerSchema), void 0) })), void 0),
 	workspaces: /* @__PURE__ */ fallback(/* @__PURE__ */ optional(/* @__PURE__ */ union([WorkspacePatternsSchema, /* @__PURE__ */ pipe(/* @__PURE__ */ object({ packages: /* @__PURE__ */ optional(/* @__PURE__ */ fallback(WorkspacePatternsSchema, [])) }), /* @__PURE__ */ transform((obj) => obj.packages ?? []))])), void 0),
 	scripts: /* @__PURE__ */ fallback(/* @__PURE__ */ optional(/* @__PURE__ */ object({ build: /* @__PURE__ */ fallback(/* @__PURE__ */ optional(NonEmptyTrimmedStringSchema), void 0) })), void 0)
 });
@@ -21903,6 +21919,203 @@ async function withBaseWorktree(workingDirectory, baseRef, fn, options = {}) {
 		});
 	}
 }
+// src/internal/packageJson.ts
+async function readPackageJson(dir) {
+	const pkgJsonPath = path.join(dir, "package.json");
+	try {
+		const raw = await readFile(pkgJsonPath, "utf8");
+		const result = /* @__PURE__ */ safeParse(PackageJsonSchema, JSON.parse(raw));
+		return result.success ? result.output : void 0;
+	} catch {
+		return;
+	}
+}
+async function hasRootBuildScript(dir) {
+	return (await readPackageJson(dir))?.scripts?.build !== void 0;
+}
+// src/core/PackageManager.ts
+const LOCKFILES = [
+	{
+		name: "pnpm",
+		files: ["pnpm-lock.yaml"]
+	},
+	{
+		name: "bun",
+		files: ["bun.lock", "bun.lockb"]
+	},
+	{
+		name: "yarn",
+		files: ["yarn.lock"]
+	},
+	{
+		name: "npm",
+		files: ["package-lock.json", "npm-shrinkwrap.json"]
+	}
+];
+const CONFIG_FILES$1 = [
+	{
+		name: "pnpm",
+		files: ["pnpm-workspace.yaml"]
+	},
+	{
+		name: "yarn",
+		files: [".yarnrc.yml", ".yarnrc"]
+	},
+	{
+		name: "bun",
+		files: ["bunfig.toml"]
+	}
+];
+function findManifestManager(pkgJson, logger) {
+	const declaration = pkgJson?.packageManager;
+	if (declaration !== void 0) {
+		const match = /^\^?(pnpm|npm|yarn|bun)@(.+)$/i.exec(declaration);
+		const name = PackageManagerNameSchema.options.find((option) => option === match?.[1]?.toLowerCase());
+		if (name) return {
+			name,
+			source: "packageManager",
+			versionHint: match?.[2]
+		};
+		logger?.warning(`Invalid or unsupported package.json "packageManager" field: ${declaration}.`);
+	}
+	const devEnginesManager = pkgJson?.devEngines?.packageManager;
+	if (devEnginesManager !== void 0) {
+		const entries = Array.isArray(devEnginesManager) ? devEnginesManager : [devEnginesManager];
+		for (const entry of entries) {
+			const name = PackageManagerNameSchema.options.find((option) => option === entry.name.toLowerCase());
+			if (name) return {
+				name,
+				source: "devEngines",
+				versionHint: entry.version
+			};
+		}
+		logger?.warning("No supported package manager found in package.json \"devEngines.packageManager\".");
+	}
+}
+async function readYarnLockHeader(dir) {
+	try {
+		const handle = await open(path.join(dir, "yarn.lock"), "r");
+		try {
+			const buffer = Buffer.alloc(4096);
+			const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+			return buffer.toString("utf8", 0, bytesRead);
+		} finally {
+			await handle.close();
+		}
+	} catch {
+		return "";
+	}
+}
+async function detectYarnVariant(dir, files, versionHint) {
+	if (versionHint !== void 0) {
+		const major = Number(/^[~^>=v\s]*(\d+)(?:\.|$|\+)/.exec(versionHint)?.[1]);
+		if (major >= 2 || versionHint.trim().toLowerCase().startsWith("berry")) return "berry";
+		if (major === 1) return "classic";
+	}
+	if ([
+		".yarnrc.yml",
+		".pnp.cjs",
+		".pnp.mjs"
+	].some((file) => files.has(file))) return "berry";
+	if (files.has("yarn.lock")) {
+		const header = await readYarnLockHeader(dir);
+		if (/^__metadata:/m.test(header)) return "berry";
+	}
+	return "classic";
+}
+async function detect(dir, options = {}) {
+	const { packageManager = "auto", logger } = options;
+	const directoryEntries = await readdir$1(dir, { withFileTypes: true }).catch(() => []);
+	const files = new Set(directoryEntries.filter((entry) => entry.isFile() || entry.isSymbolicLink()).map((entry) => entry.name));
+	const lockfiles = LOCKFILES.map(({ name, files: candidates }) => ({
+		name,
+		files: candidates.filter((file) => files.has(file))
+	})).filter((lock) => lock.files.length > 0);
+	let selection = packageManager === "auto" ? findManifestManager(await readPackageJson(dir), logger) : {
+		name: packageManager,
+		source: "input"
+	};
+	if (!selection && lockfiles[0]) selection = {
+		name: lockfiles[0].name,
+		source: "lockfile"
+	};
+	if (!selection) {
+		const config = CONFIG_FILES$1.find(({ files: candidates }) => candidates.some((file) => files.has(file)));
+		selection = config ? {
+			name: config.name,
+			source: "config"
+		} : {
+			name: "npm",
+			source: "default"
+		};
+	}
+	const { name, source, versionHint } = selection;
+	if (lockfiles.length > 1) {
+		const filenames = lockfiles.flatMap((lock) => lock.files).join(", ");
+		logger?.warning(`Multiple package manager lockfiles found in ${dir}: ${filenames}. Using ${name}.`);
+	}
+	const hasLockfile = lockfiles.some((lock) => lock.name === name);
+	return name === "yarn" ? {
+		name,
+		source,
+		hasLockfile,
+		yarnVariant: await detectYarnVariant(dir, files, versionHint)
+	} : {
+		name,
+		source,
+		hasLockfile
+	};
+}
+function resolveInstallCommand(pm) {
+	if (!pm.hasLockfile) return `${pm.name} install`;
+	switch (pm.name) {
+		case "npm": return "npm ci";
+		case "yarn": return pm.yarnVariant === "berry" ? "yarn install --immutable" : "yarn install --frozen-lockfile";
+		case "pnpm":
+		case "bun": return `${pm.name} install --frozen-lockfile`;
+	}
+}
+function resolveBuildCommand(pm) {
+	return `${pm.name} run build`;
+}
+function resolveSizeLimitCommand(pm, extraArgs = []) {
+	const args = [
+		"size-limit",
+		"--json",
+		...extraArgs.filter((arg) => arg !== "--json")
+	];
+	switch (pm.name) {
+		case "pnpm": return {
+			command: "pnpm",
+			args: [
+				"--silent",
+				"exec",
+				...args
+			]
+		};
+		case "npm": return {
+			command: "npm",
+			args: [
+				"exec",
+				"--no",
+				"--",
+				...args
+			]
+		};
+		case "yarn": return {
+			command: "yarn",
+			args: [pm.yarnVariant === "berry" ? "exec" : "--silent", ...args]
+		};
+		case "bun": return {
+			command: "bun",
+			args: [
+				"x",
+				"--no-install",
+				...args
+			]
+		};
+	}
+}
 // src/internal/env.ts
 const SECRET_INPUT_ENV_PATTERN = /^INPUT_GITHUB[-_]TOKEN$/i;
 /**
@@ -21924,20 +22137,6 @@ function createSanitizedChildEnv(sourceEnv = process.env) {
 */
 function scrubTokenInputEnv(targetEnv = process.env) {
 	for (const key of Object.keys(targetEnv)) if (SECRET_INPUT_ENV_PATTERN.test(key)) delete targetEnv[key];
-}
-// src/internal/packageJson.ts
-async function readPackageJson(dir) {
-	const pkgJsonPath = path.join(dir, "package.json");
-	try {
-		const raw = await readFile(pkgJsonPath, "utf8");
-		const result = /* @__PURE__ */ safeParse(PackageJsonSchema, JSON.parse(raw));
-		return result.success ? result.output : void 0;
-	} catch {
-		return;
-	}
-}
-async function hasRootBuildScript(dir) {
-	return (await readPackageJson(dir))?.scripts?.build !== void 0;
 }
 // src/internal/sizeLimit.ts
 /**
@@ -22043,10 +22242,10 @@ function parseSizeLimitOutput(stdout, exitCode = 0) {
 	return result.output;
 }
 // src/core/Runner.ts
-async function runShell(command, cwd, logger) {
+async function runShell(command, cwd, exec, logger) {
 	logger?.info(`$ ${command} (cwd: ${cwd})`);
 	const isWin = process.platform === "win32";
-	const result = await getExecOutput(isWin ? "cmd" : "sh", isWin ? [
+	const result = await exec(isWin ? "cmd" : "sh", isWin ? [
 		"/d",
 		"/s",
 		"/c",
@@ -22062,15 +22261,20 @@ async function runShell(command, cwd, logger) {
 	}
 }
 /**
-* Installs dependencies and runs the build script in a pnpm workspace root.
+* Installs dependencies and runs the build script in the workspace root.
 * Evaluated independently for head and base worktrees.
 */
 async function prepare(dir, options) {
-	const { installScript, buildScript, logger } = options;
+	const { installScript, buildScript, packageManager, exec = getExecOutput, logger } = options;
+	let detectedPm = packageManager;
+	const getPm = async () => {
+		detectedPm ??= await detect(dir, { logger });
+		return detectedPm;
+	};
 	const install = installScript.trim();
 	if (install.toLowerCase() !== "false") {
-		const cmd = install === "" || install === "auto" ? "pnpm install --frozen-lockfile" : install;
-		const runInstall = () => runShell(cmd, dir, logger);
+		const cmd = install === "" || install === "auto" ? resolveInstallCommand(await getPm()) : install;
+		const runInstall = () => runShell(cmd, dir, exec, logger);
 		if (logger?.group) await logger.group(`Install dependencies (${dir})`, runInstall);
 		else await runInstall();
 	}
@@ -22078,34 +22282,29 @@ async function prepare(dir, options) {
 	if (build.toLowerCase() !== "false") {
 		let cmd;
 		if (build === "" || build === "auto") {
-			if (await hasRootBuildScript(dir)) cmd = "pnpm run build";
+			if (await hasRootBuildScript(dir)) cmd = resolveBuildCommand(await getPm());
 			else logger?.info(`No root "build" script found in ${dir}/package.json; skipping build.`);
 		} else cmd = build;
 		if (cmd) {
 			const buildCmd = cmd;
-			const runBuild = () => runShell(buildCmd, dir, logger);
+			const runBuild = () => runShell(buildCmd, dir, exec, logger);
 			if (logger?.group) await logger.group(`Build workspace (${dir})`, runBuild);
 			else await runBuild();
 		}
 	}
 }
-async function measureOne(pkg, extraArgs, logger) {
-	const cmdArgs = [
-		"--silent",
-		"exec",
-		"size-limit",
-		"--json",
-		...extraArgs.filter((arg) => arg !== "--json")
-	];
+async function measureOne(pkg, { extraArgs = [], packageManager, exec = getExecOutput, logger }) {
 	const run = async () => {
 		logger?.info(`Measuring ${pkg.displayName} (${pkg.relativePath}, config: ${pkg.configFile})`);
-		const result = await getExecOutput("pnpm", cmdArgs, {
-			cwd: pkg.dir,
-			env: createSanitizedChildEnv(),
-			silent: true,
-			ignoreReturnCode: true
-		});
+		const { command, args } = resolveSizeLimitCommand(packageManager ?? await detect(pkg.dir, { logger }), extraArgs);
+		let result;
 		try {
+			result = await exec(command, args, {
+				cwd: pkg.dir,
+				env: createSanitizedChildEnv(),
+				silent: true,
+				ignoreReturnCode: true
+			});
 			const entries = parseSizeLimitOutput(result.stdout, result.exitCode);
 			logger?.info(`Measured ${entries.length} entr${entries.length === 1 ? "y" : "ies"} in ${pkg.displayName}`);
 			return {
@@ -22116,8 +22315,9 @@ async function measureOne(pkg, extraArgs, logger) {
 			};
 		} catch (err) {
 			const message = err instanceof Error ? err.message : String(err);
-			const stderr = result.stderr.trim();
-			throw new Error(`Failed to measure package "${pkg.displayName}" (${pkg.relativePath}, exit ${result.exitCode}): ${message}${stderr ? `\nstderr:\n${stderr}` : ""}`);
+			const exit = result ? `, exit ${result.exitCode}` : "";
+			const stderr = result?.stderr.trim();
+			throw new Error(`Failed to measure package "${pkg.displayName}" (${pkg.relativePath}${exit}): ${message}${stderr ? `\nstderr:\n${stderr}` : ""}`, { cause: err });
 		}
 	};
 	if (logger?.group) return logger.group(`Measure ${pkg.displayName}`, run);
@@ -22127,9 +22327,8 @@ async function measureOne(pkg, extraArgs, logger) {
 * Runs `size-limit --json` sequentially in each package's directory.
 */
 async function measure(packages, options = {}) {
-	const { extraArgs = [], logger } = options;
 	const results = [];
-	for (const pkg of packages) results.push(await measureOne(pkg, extraArgs, logger));
+	for (const pkg of packages) results.push(await measureOne(pkg, options));
 	return results;
 }
 // node_modules/.pnpm/fdir@6.5.0_picomatch@4.0.7/node_modules/fdir/dist/index.mjs
