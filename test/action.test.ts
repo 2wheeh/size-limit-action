@@ -66,7 +66,7 @@ describe('readInputs', () => {
     vi.stubEnv(packageManagerInput, 'deno');
 
     expect(() => readInputs()).toThrow(
-      'Invalid package-manager "deno". Expected one of: "auto", "pnpm", "npm", "yarn", "bun".',
+      'Invalid package-manager "deno". Expected one of: "auto", "pnpm", "bun", "yarn", "npm".',
     );
   });
 });

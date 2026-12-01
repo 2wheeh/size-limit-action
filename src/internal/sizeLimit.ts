@@ -1,5 +1,23 @@
 import * as v from 'valibot';
-import { SizeLimitOutputSchema, type SizeLimitEntry } from '../schemas/index.js';
+
+const FiniteNumberSchema = v.pipe(v.number(), v.finite());
+
+const SizeLimitEntrySchema = v.object({
+  name: v.string(),
+  size: v.optional(FiniteNumberSchema),
+  sizeLimit: v.optional(FiniteNumberSchema),
+  passed: v.optional(v.boolean()),
+  running: v.optional(FiniteNumberSchema),
+  loading: v.optional(FiniteNumberSchema),
+});
+
+const SizeLimitErrorSchema = v.object({
+  error: v.string(),
+});
+
+const SizeLimitOutputSchema = v.union([SizeLimitErrorSchema, v.array(SizeLimitEntrySchema)]);
+
+export type SizeLimitEntry = v.InferOutput<typeof SizeLimitEntrySchema>;
 
 /**
  * Splits a CLI argument string into an argv array, supporting single/double quotes

@@ -1,4 +1,3 @@
-import { access } from 'node:fs/promises';
 import path from 'node:path';
 import * as core from '@actions/core';
 import * as github from '@actions/github';
@@ -13,8 +12,8 @@ import {
   Workspace,
   type Logger,
 } from '../core/index.js';
+import { pathExists } from '../internal/fs.js';
 import { parseCliArgs } from '../internal/sizeLimit.js';
-import { GitHubEventPayloadSchema } from '../schemas/index.js';
 import { readInputs } from './inputs.js';
 
 function createCoreLogger(): Logger {
@@ -69,7 +68,7 @@ export async function run(): Promise<void> {
   });
 
   // 2. Resolve and measure BASE in an isolated git worktree
-  const parsedPayload = v.safeParse(GitHubEventPayloadSchema, github.context.payload);
+  const parsedPayload = v.safeParse(Git.EventPayloadSchema, github.context.payload);
   const eventPayload = parsedPayload.success ? parsedPayload.output : {};
 
   const baseRef = await Git.resolveBaseRef(inputs.baseRef, {
@@ -90,10 +89,7 @@ export async function run(): Promise<void> {
       baseRef,
       async (ctx) => {
         resolvedBaseSha = ctx.commitSha;
-        const baseDirExists = await access(ctx.workingDir)
-          .then(() => true)
-          .catch(() => false);
-        if (!baseDirExists) {
+        if (!(await pathExists(ctx.workingDir))) {
           logger.info(
             `Working directory "${inputs.workingDirectory}" does not exist on BASE (${ctx.commitSha.slice(0, 12)}); treating HEAD packages as new.`,
           );

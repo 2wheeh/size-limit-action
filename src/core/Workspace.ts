@@ -1,11 +1,16 @@
-import { access, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { glob } from 'tinyglobby';
 import * as v from 'valibot';
-import { parse as parseYaml } from 'yaml';
-import { readPackageJson } from '../internal/packageJson.js';
-import { LernaJsonSchema, PnpmWorkspaceSchema } from '../schemas/index.js';
+import { pathExists } from '../internal/fs.js';
+import { readPackageJson, WorkspacePatternsSchema } from '../internal/packageJson.js';
+import type { AnyPackageManagerPlugin } from '../internal/plugin.js';
+import { BUILTIN_PLUGINS } from '../plugins/index.js';
 import type { Logger } from './Logger.js';
+
+const LernaJsonSchema = v.object({
+  packages: v.fallback(v.optional(WorkspacePatternsSchema), undefined),
+});
 
 /**
  * All standalone config file names supported by `size-limit` (via lilconfig).
@@ -36,15 +41,6 @@ export type Package = {
   configFile: string;
 };
 
-async function pathExists(filePath: string): Promise<boolean> {
-  try {
-    await access(filePath);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 async function findConfig(dir: string): Promise<string | undefined> {
   const pkgJson = await readPackageJson(dir);
   if (pkgJson && pkgJson['size-limit'] !== undefined && pkgJson['size-limit'] !== null) {
@@ -60,17 +56,6 @@ async function findConfig(dir: string): Promise<string | undefined> {
   return undefined;
 }
 
-async function readPnpmWorkspacePatterns(rootDir: string): Promise<string[] | undefined> {
-  const workspacePath = path.join(rootDir, 'pnpm-workspace.yaml');
-  if (!(await pathExists(workspacePath))) {
-    return undefined;
-  }
-
-  const raw = await readFile(workspacePath, 'utf8');
-  const result = v.safeParse(PnpmWorkspaceSchema, parseYaml(raw));
-  return result.success ? (result.output.packages ?? []) : [];
-}
-
 async function readLernaPatterns(rootDir: string): Promise<string[] | undefined> {
   try {
     const raw = await readFile(path.join(rootDir, 'lerna.json'), 'utf8');
@@ -83,26 +68,35 @@ async function readLernaPatterns(rootDir: string): Promise<string[] | undefined>
 
 async function readWorkspacePatterns(
   rootDir: string,
-  preferredPackageManager: discover.Options['preferredPackageManager'],
+  plugins: readonly AnyPackageManagerPlugin[],
+  preferredPackageManager?: string,
 ): Promise<string[] | undefined> {
-  if (preferredPackageManager === 'pnpm') {
-    return (
-      (await readPnpmWorkspacePatterns(rootDir)) ??
-      (await readPackageJson(rootDir))?.workspaces ??
-      (await readLernaPatterns(rootDir))
-    );
-  }
+  const normalizedPreferred = preferredPackageManager?.toLowerCase();
+  const preferred = plugins.find((plugin) => plugin.name.toLowerCase() === normalizedPreferred);
+  const preferredPatterns = await preferred?.readWorkspacePatterns?.(rootDir);
+  if (preferredPatterns !== undefined) return preferredPatterns;
 
   const packageJsonPatterns = (await readPackageJson(rootDir))?.workspaces;
   if (packageJsonPatterns === undefined) {
-    return (await readPnpmWorkspacePatterns(rootDir)) ?? (await readLernaPatterns(rootDir));
+    for (const plugin of plugins) {
+      if (plugin === preferred) continue;
+      const patterns = await plugin.readWorkspacePatterns?.(rootDir);
+      if (patterns !== undefined) return patterns;
+    }
+    return readLernaPatterns(rootDir);
   }
 
-  if (
-    preferredPackageManager === undefined &&
-    (await pathExists(path.join(rootDir, 'pnpm-lock.yaml')))
-  ) {
-    return (await readPnpmWorkspacePatterns(rootDir)) ?? packageJsonPatterns;
+  if (preferredPackageManager === undefined) {
+    for (const plugin of plugins) {
+      if (!plugin.readWorkspacePatterns) continue;
+      for (const lockfile of plugin.lockfiles) {
+        if (await pathExists(path.join(rootDir, lockfile))) {
+          const patterns = await plugin.readWorkspacePatterns(rootDir);
+          if (patterns !== undefined) return patterns;
+          break;
+        }
+      }
+    }
   }
 
   return packageJsonPatterns;
@@ -127,6 +121,7 @@ async function resolveCandidateDirectories(
   rootDir: string,
   patterns: string[],
   includeRootByDefault: boolean,
+  ignore: string[],
 ): Promise<string[]> {
   const resolved = new Set<string>();
   const globPatterns: string[] = [];
@@ -161,7 +156,7 @@ async function resolveCandidateDirectories(
       expandDirectories: false,
       absolute: true,
       dot: false,
-      ignore: ['**/node_modules/**', '**/.git/**', '**/.yarn/**'],
+      ignore,
     });
     for (const match of matches) {
       resolved.add(path.resolve(match));
@@ -186,22 +181,32 @@ export async function discover(
   options: discover.Options = {},
 ): Promise<Package[]> {
   const { packages: packagesInput = 'auto', preferredPackageManager, logger } = options;
+  const plugins = options.plugins ?? BUILTIN_PLUGINS;
   const absRoot = path.resolve(rootDir);
   const trimmedInput = packagesInput.trim();
   const isAuto = trimmedInput === '' || trimmedInput === 'auto';
+  const ignore = [
+    '**/node_modules/**',
+    '**/.git/**',
+    ...plugins.flatMap((p) => p.ignoreGlobs ?? []),
+  ];
 
   let candidateDirs: string[];
 
   if (isAuto) {
-    const workspacePatterns = await readWorkspacePatterns(absRoot, preferredPackageManager);
+    const workspacePatterns = await readWorkspacePatterns(
+      absRoot,
+      plugins,
+      preferredPackageManager,
+    );
     if (workspacePatterns === undefined) {
       candidateDirs = [absRoot];
     } else {
-      candidateDirs = await resolveCandidateDirectories(absRoot, workspacePatterns, true);
+      candidateDirs = await resolveCandidateDirectories(absRoot, workspacePatterns, true, ignore);
     }
   } else {
     const customPatterns = parsePackagesInput(trimmedInput);
-    candidateDirs = await resolveCandidateDirectories(absRoot, customPatterns, false);
+    candidateDirs = await resolveCandidateDirectories(absRoot, customPatterns, false, ignore);
   }
 
   const discovered: Package[] = [];
@@ -251,7 +256,8 @@ export async function discover(
 export declare namespace discover {
   type Options = {
     packages?: string;
-    preferredPackageManager?: 'pnpm' | 'npm' | 'yarn' | 'bun';
+    preferredPackageManager?: string;
+    plugins?: readonly AnyPackageManagerPlugin[];
     logger?: Logger;
   };
 }

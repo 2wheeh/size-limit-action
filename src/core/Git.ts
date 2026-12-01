@@ -2,14 +2,37 @@ import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { getExecOutput } from '@actions/exec';
-import type { GitHubEventPayload } from '../schemas/index.js';
+import * as v from 'valibot';
 import type { Logger } from './Logger.js';
 
 const ZERO_SHA = '0000000000000000000000000000000000000000';
 
+export const EventPayloadSchema = v.object({
+  before: v.optional(v.string()),
+  pull_request: v.optional(
+    v.object({
+      number: v.optional(v.number()),
+      base: v.optional(
+        v.object({
+          sha: v.optional(v.string()),
+          ref: v.optional(v.string()),
+        }),
+      ),
+      head: v.optional(
+        v.object({
+          sha: v.optional(v.string()),
+          ref: v.optional(v.string()),
+        }),
+      ),
+    }),
+  ),
+});
+
+export type EventPayload = v.InferOutput<typeof EventPayloadSchema>;
+
 export type EventContext = {
   eventName: string;
-  payload: GitHubEventPayload;
+  payload: EventPayload;
 };
 
 async function gitOutput(

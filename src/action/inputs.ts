@@ -1,8 +1,7 @@
 import * as core from '@actions/core';
 import * as v from 'valibot';
-import type { Comment, PackageManager } from '../core/index.js';
+import { Comment, PackageManager } from '../core/index.js';
 import { scrubTokenInputEnv } from '../internal/env.js';
-import { CommentModeSchema, PackageManagerInputSchema } from '../schemas/index.js';
 
 export type Inputs = {
   githubToken: string;
@@ -21,17 +20,16 @@ export type Inputs = {
 
 function parsePackageManager(raw: string): PackageManager.Input {
   const normalized = raw.trim().toLowerCase() || 'auto';
-  const result = v.safeParse(PackageManagerInputSchema, normalized);
+  const result = v.safeParse(PackageManager.InputSchema, normalized);
   if (!result.success) {
-    throw new Error(
-      `Invalid package-manager "${raw}". Expected one of: "auto", "pnpm", "npm", "yarn", "bun".`,
-    );
+    const allowed = PackageManager.InputSchema.options.map((option) => `"${option}"`).join(', ');
+    throw new Error(`Invalid package-manager "${raw}". Expected one of: ${allowed}.`);
   }
   return result.output;
 }
 
 function parseCommentMode(raw: string): Comment.Mode {
-  const result = v.safeParse(CommentModeSchema, raw);
+  const result = v.safeParse(Comment.ModeSchema, raw);
   if (!result.success) {
     throw new Error(
       `Invalid comment-mode "${raw}". Expected one of: "always", "on-change", "none".`,
