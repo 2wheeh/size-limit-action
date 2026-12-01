@@ -144,6 +144,22 @@ describe('Workspace.discover', () => {
     expect(packages.map((p) => p.key)).toEqual(['@acme/root', '@acme/sub']);
   });
 
+  it('does not auto-expand explicit workspace directories into nested subdirectories', async () => {
+    const root = await makeTempRepo();
+    await writeFile(path.join(root, 'pnpm-workspace.yaml'), `packages:\n  - "apps/web"\n`, 'utf8');
+    await writeJson(path.join(root, 'apps/web/package.json'), {
+      name: '@acme/web',
+      'size-limit': [],
+    });
+    await writeJson(path.join(root, 'apps/web/examples/sample/package.json'), {
+      name: '@acme/web-example',
+      'size-limit': [],
+    });
+
+    const packages = await Workspace.discover(root);
+    expect(packages.map((p) => p.key)).toEqual(['@acme/web']);
+  });
+
   it('supports explicit multiline glob patterns with negation and warns when config is missing', async () => {
     const root = await makeTempRepo();
     await writeJson(path.join(root, 'packages/web/package.json'), {

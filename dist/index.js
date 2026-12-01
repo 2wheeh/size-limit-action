@@ -31464,6 +31464,7 @@ async function resolveCandidateDirectories(rootDir, patterns, includeRootByDefau
 		const matches = await glob(globPatterns, {
 			cwd: rootDir,
 			onlyDirectories: true,
+			expandDirectories: false,
 			absolute: true,
 			dot: false,
 			ignore: ["**/node_modules/**", "**/.git/**"]
