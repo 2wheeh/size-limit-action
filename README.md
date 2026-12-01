@@ -24,13 +24,13 @@ Zero-config GitHub Action to track bundle sizes across single-package repos and 
     node-version: 24
     cache: pnpm
 
-- uses: <owner>/size-limit-action@v1
+- uses: 2wheeh/size-limit-action@v1
 ```
 
 With custom options:
 
 ```yaml
-- uses: <owner>/size-limit-action@v1
+- uses: 2wheeh/size-limit-action@v1
   with:
     packages: |
       packages/web*
