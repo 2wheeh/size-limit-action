@@ -2,11 +2,12 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 
 function run(cmd, args, options = {}) {
-  return execFileSync(cmd, args, {
+  const output = execFileSync(cmd, args, {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
     ...options,
-  }).trim();
+  });
+  return typeof output === 'string' ? output.trim() : '';
 }
 
 function parseSemver(tag) {
