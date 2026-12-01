@@ -2,8 +2,8 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
-import { Runner } from '../src/core/index.js';
-import type { Logger, PackageManager, Workspace } from '../src/core/index.js';
+import { PackageManager, Runner } from '../src/core/index.js';
+import type { Logger, Workspace } from '../src/core/index.js';
 import { createSanitizedChildEnv, scrubTokenInputEnv } from '../src/internal/env.js';
 import { hasRootBuildScript } from '../src/internal/packageJson.js';
 import { parseCliArgs, parseSizeLimitOutput } from '../src/internal/sizeLimit.js';
@@ -17,6 +17,7 @@ async function makeTempRepo(): Promise<string> {
 }
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
@@ -33,6 +34,7 @@ const packageManagerCases = [
     version: '10.34.9',
     lockfile: 'pnpm-lock.yaml',
     lockedInstall: 'pnpm install --frozen-lockfile',
+    unlockedInstall: 'pnpm install --no-frozen-lockfile',
     execPrefix: ['--silent', 'exec'],
   },
   {
@@ -41,6 +43,7 @@ const packageManagerCases = [
     version: '11.0.0',
     lockfile: 'package-lock.json',
     lockedInstall: 'npm ci',
+    unlockedInstall: 'npm install',
     execPrefix: ['exec', '--no', '--'],
   },
   {
@@ -50,6 +53,7 @@ const packageManagerCases = [
     version: '1.22.22',
     lockfile: 'yarn.lock',
     lockedInstall: 'yarn install --frozen-lockfile',
+    unlockedInstall: 'yarn install',
     execPrefix: ['--silent'],
   },
   {
@@ -59,6 +63,7 @@ const packageManagerCases = [
     version: '4.5.0',
     lockfile: 'yarn.lock',
     lockedInstall: 'yarn install --immutable',
+    unlockedInstall: 'yarn install --no-immutable',
     execPrefix: ['exec'],
   },
   {
@@ -67,6 +72,7 @@ const packageManagerCases = [
     version: '1.3.9',
     lockfile: 'bun.lock',
     lockedInstall: 'bun install --frozen-lockfile',
+    unlockedInstall: 'bun install',
     execPrefix: ['x', '--no-install'],
   },
 ] as const;
@@ -86,7 +92,7 @@ describe('Runner.prepare', () => {
       { scenario: 'without a lockfile', hasLockfile: false },
     ])('$scenario', ({ hasLockfile }) => {
       it.each(packageManagerCases)('runs $label install and build', async (entry) => {
-        const { name, version, lockfile, lockedInstall } = entry;
+        const { name, version, lockfile, lockedInstall, unlockedInstall } = entry;
         const dir = await makeTempRepo();
         await writeFile(
           path.join(dir, 'package.json'),
@@ -112,7 +118,7 @@ describe('Runner.prepare', () => {
         expect(exec).toHaveBeenNthCalledWith(
           1,
           shell,
-          [...shellArgs, hasLockfile ? lockedInstall : `${name} install`],
+          [...shellArgs, hasLockfile ? lockedInstall : unlockedInstall],
           execOptions,
         );
         expect(exec).toHaveBeenNthCalledWith(
@@ -185,7 +191,7 @@ describe('Runner.prepare', () => {
       .mockResolvedValue(success);
     await Runner.prepare(dir, { installScript: 'auto', buildScript: 'auto', exec });
     expect(exec.mock.calls.map(([, args]) => args)).toEqual([
-      [...shellArgs, 'yarn install'],
+      [...shellArgs, 'yarn install --no-immutable'],
       [...shellArgs, 'yarn run build'],
     ]);
   });
@@ -229,9 +235,13 @@ async function makePackage(
 
 describe('Runner.measure', () => {
   it.each(packageManagerCases)(
-    'runs size-limit from the package directory using $label',
+    'falls back to the child package declaration for $label when the root has no manager metadata',
     async ({ name, version, execPrefix }) => {
       const root = await makeTempRepo();
+      await writeFile(
+        path.join(root, 'package.json'),
+        JSON.stringify({ workspaces: ['packages/*'] }),
+      );
       const pkg = await makePackage(root, 'bundle', `${name}@${version}`);
       const entries = [{ name: 'index', passed: true, size: 1024 }];
       const exec = vi
@@ -264,6 +274,36 @@ describe('Runner.measure', () => {
       expect(env).not.toHaveProperty('INPUT_GITHUB_TOKEN');
     },
   );
+
+  it.each([
+    {
+      name: 'yarn',
+      lockfile: 'yarn.lock',
+      contents: '__metadata:\n  version: 8\n',
+      execPrefix: ['exec'],
+    },
+    {
+      name: 'pnpm',
+      lockfile: 'pnpm-lock.yaml',
+      contents: "lockfileVersion: '9.0'\n",
+      execPrefix: ['--silent', 'exec'],
+    },
+  ])('inherits $lockfile and detects the workspace root once', async (entry) => {
+    const root = await makeTempRepo();
+    await writeFile(path.join(root, entry.lockfile), entry.contents);
+    const packages = await Promise.all([makePackage(root, 'alpha'), makePackage(root, 'beta')]);
+    const detect = vi.spyOn(PackageManager, 'detect');
+    const exec = vi.fn<Runner.ExecFn>().mockResolvedValue({ ...success, stdout: '[]' });
+
+    await Runner.measure(packages, { exec });
+
+    expect(
+      exec.mock.calls.map(([command, args, options]) => [command, args, options?.cwd]),
+    ).toEqual(
+      packages.map(({ dir }) => [entry.name, [...entry.execPrefix, 'size-limit', '--json'], dir]),
+    );
+    expect(detect).toHaveBeenCalledExactlyOnceWith(root, { logger: undefined });
+  });
 
   it('uses the supplied package manager for every package', async () => {
     const root = await makeTempRepo();

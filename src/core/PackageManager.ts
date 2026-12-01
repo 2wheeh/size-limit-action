@@ -163,7 +163,12 @@ export function format(pm: Detected): string {
 }
 
 export function resolveInstallCommand(pm: Detected): string {
-  if (!pm.hasLockfile) return `${pm.name} install`;
+  if (!pm.hasLockfile) {
+    // Yarn Berry and pnpm enforce lockfiles by default in CI.
+    if (pm.name === 'yarn' && pm.yarnVariant === 'berry') return 'yarn install --no-immutable';
+    if (pm.name === 'pnpm') return 'pnpm install --no-frozen-lockfile';
+    return `${pm.name} install`;
+  }
 
   switch (pm.name) {
     case 'npm':

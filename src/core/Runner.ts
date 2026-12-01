@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { getExecOutput, type ExecOptions, type ExecOutput } from '@actions/exec';
 import { createSanitizedChildEnv } from '../internal/env.js';
 import { hasRootBuildScript } from '../internal/packageJson.js';
@@ -108,13 +109,38 @@ export declare namespace prepare {
   };
 }
 
+function resolveWorkspaceRoot(pkg: Workspace.Package): string {
+  if (pkg.relativePath === '' || pkg.relativePath === '.') return path.resolve(pkg.dir);
+
+  const upSegments = pkg.relativePath
+    .split('/')
+    .filter((segment) => segment !== '' && segment !== '.')
+    .map(() => '..');
+  return path.resolve(pkg.dir, ...upSegments);
+}
+
 async function measureOne(
   pkg: Workspace.Package,
   { extraArgs = [], packageManager, exec = getExecOutput, logger }: measure.Options,
+  rootPmCache: Map<string, Promise<PackageManager.Detected>>,
 ): Promise<Measurement> {
   const run = async (): Promise<Measurement> => {
     logger?.info(`Measuring ${pkg.displayName} (${pkg.relativePath}, config: ${pkg.configFile})`);
-    const pm = packageManager ?? (await PackageManager.detect(pkg.dir, { logger }));
+    let pm = packageManager;
+    if (!pm) {
+      const absPkgDir = path.resolve(pkg.dir);
+      const rootDir = resolveWorkspaceRoot(pkg);
+      let rootDetection = rootPmCache.get(rootDir);
+      if (!rootDetection) {
+        rootDetection = PackageManager.detect(rootDir, { logger });
+        rootPmCache.set(rootDir, rootDetection);
+      }
+      const rootPm = await rootDetection;
+      pm =
+        rootDir === absPkgDir || rootPm.source !== 'default'
+          ? rootPm
+          : await PackageManager.detect(absPkgDir, { logger });
+    }
     const { command, args } = PackageManager.resolveSizeLimitCommand(pm, extraArgs);
 
     let result: ExecOutput | undefined;
@@ -160,8 +186,9 @@ export async function measure(
   options: measure.Options = {},
 ): Promise<Measurement[]> {
   const results: Measurement[] = [];
+  const rootPmCache = new Map<string, Promise<PackageManager.Detected>>();
   for (const pkg of packages) {
-    results.push(await measureOne(pkg, options));
+    results.push(await measureOne(pkg, options, rootPmCache));
   }
   return results;
 }

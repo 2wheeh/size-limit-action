@@ -22067,7 +22067,11 @@ async function detect(dir, options = {}) {
 	};
 }
 function resolveInstallCommand(pm) {
-	if (!pm.hasLockfile) return `${pm.name} install`;
+	if (!pm.hasLockfile) {
+		if (pm.name === "yarn" && pm.yarnVariant === "berry") return "yarn install --no-immutable";
+		if (pm.name === "pnpm") return "pnpm install --no-frozen-lockfile";
+		return `${pm.name} install`;
+	}
 	switch (pm.name) {
 		case "npm": return "npm ci";
 		case "yarn": return pm.yarnVariant === "berry" ? "yarn install --immutable" : "yarn install --frozen-lockfile";
@@ -22293,10 +22297,27 @@ async function prepare(dir, options) {
 		}
 	}
 }
-async function measureOne(pkg, { extraArgs = [], packageManager, exec = getExecOutput, logger }) {
+function resolveWorkspaceRoot(pkg) {
+	if (pkg.relativePath === "" || pkg.relativePath === ".") return path.resolve(pkg.dir);
+	const upSegments = pkg.relativePath.split("/").filter((segment) => segment !== "" && segment !== ".").map(() => "..");
+	return path.resolve(pkg.dir, ...upSegments);
+}
+async function measureOne(pkg, { extraArgs = [], packageManager, exec = getExecOutput, logger }, rootPmCache) {
 	const run = async () => {
 		logger?.info(`Measuring ${pkg.displayName} (${pkg.relativePath}, config: ${pkg.configFile})`);
-		const { command, args } = resolveSizeLimitCommand(packageManager ?? await detect(pkg.dir, { logger }), extraArgs);
+		let pm = packageManager;
+		if (!pm) {
+			const absPkgDir = path.resolve(pkg.dir);
+			const rootDir = resolveWorkspaceRoot(pkg);
+			let rootDetection = rootPmCache.get(rootDir);
+			if (!rootDetection) {
+				rootDetection = detect(rootDir, { logger });
+				rootPmCache.set(rootDir, rootDetection);
+			}
+			const rootPm = await rootDetection;
+			pm = rootDir === absPkgDir || rootPm.source !== "default" ? rootPm : await detect(absPkgDir, { logger });
+		}
+		const { command, args } = resolveSizeLimitCommand(pm, extraArgs);
 		let result;
 		try {
 			result = await exec(command, args, {
@@ -22328,7 +22349,8 @@ async function measureOne(pkg, { extraArgs = [], packageManager, exec = getExecO
 */
 async function measure(packages, options = {}) {
 	const results = [];
-	for (const pkg of packages) results.push(await measureOne(pkg, options));
+	const rootPmCache = /* @__PURE__ */ new Map();
+	for (const pkg of packages) results.push(await measureOne(pkg, options, rootPmCache));
 	return results;
 }
 // node_modules/.pnpm/fdir@6.5.0_picomatch@4.0.7/node_modules/fdir/dist/index.mjs

@@ -330,13 +330,21 @@ describe('PackageManager commands', () => {
       name: 'pnpm',
       label: 'pnpm',
       lockedInstall: 'pnpm install --frozen-lockfile',
+      unlockedInstall: 'pnpm install --no-frozen-lockfile',
       prefix: ['--silent', 'exec'],
     },
-    { name: 'npm', label: 'npm', lockedInstall: 'npm ci', prefix: ['exec', '--no', '--'] },
+    {
+      name: 'npm',
+      label: 'npm',
+      lockedInstall: 'npm ci',
+      unlockedInstall: 'npm install',
+      prefix: ['exec', '--no', '--'],
+    },
     {
       name: 'yarn',
       label: 'yarn (classic)',
       lockedInstall: 'yarn install --frozen-lockfile',
+      unlockedInstall: 'yarn install',
       prefix: ['--silent'],
     },
     {
@@ -344,22 +352,24 @@ describe('PackageManager commands', () => {
       yarnVariant: 'berry',
       label: 'yarn (berry)',
       lockedInstall: 'yarn install --immutable',
+      unlockedInstall: 'yarn install --no-immutable',
       prefix: ['exec'],
     },
     {
       name: 'bun',
       label: 'bun',
       lockedInstall: 'bun install --frozen-lockfile',
+      unlockedInstall: 'bun install',
       prefix: ['x', '--no-install'],
     },
   ] as const)(
     'formats $label and resolves its commands',
-    ({ name, label, lockedInstall, prefix, ...variant }) => {
+    ({ name, label, lockedInstall, unlockedInstall, prefix, ...variant }) => {
       const pm: PackageManager.Detected = { name, ...variant, source: 'input', hasLockfile: true };
       expect(PackageManager.format(pm)).toBe(label);
       expect(PackageManager.resolveInstallCommand(pm)).toBe(lockedInstall);
       expect(PackageManager.resolveInstallCommand({ ...pm, hasLockfile: false })).toBe(
-        `${name} install`,
+        unlockedInstall,
       );
       expect(PackageManager.resolveBuildCommand(pm)).toBe(`${name} run build`);
       expect(PackageManager.resolveSizeLimitCommand(pm)).toEqual({
