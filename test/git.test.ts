@@ -126,4 +126,21 @@ describe('Git.withBaseWorktree', () => {
       content: 'base-version',
     });
   });
+
+  it('allows handling a working-directory added on HEAD that does not exist on BASE', async () => {
+    const { dir, baseSha } = await createTempGitRepo();
+    const newFrontendDir = path.join(dir, 'frontend');
+    await mkdir(newFrontendDir, { recursive: true });
+    await writeFile(path.join(newFrontendDir, 'index.txt'), 'new-app', 'utf8');
+    await git(['add', '.'], dir);
+    await git(['commit', '-m', 'add frontend directory'], dir);
+
+    const existsOnBase = await Git.withBaseWorktree(newFrontendDir, baseSha, async (ctx) => {
+      return access(ctx.workingDir)
+        .then(() => true)
+        .catch(() => false);
+    });
+
+    expect(existsOnBase).toBe(false);
+  });
 });

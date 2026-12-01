@@ -10,8 +10,8 @@ import * as events from "events";
 import { StringDecoder } from "string_decoder";
 import * as child from "child_process";
 import { setTimeout as setTimeout$1 } from "timers";
-import path from "node:path";
 import { access, mkdtemp, readFile, realpath as realpath$1, rm } from "node:fs/promises";
+import path from "node:path";
 import os$1 from "node:os";
 import { fileURLToPath } from "url";
 import { createRequire as createRequire$1 } from "module";
@@ -31567,6 +31567,11 @@ async function run() {
 	let resolvedBaseSha;
 	if (baseRef) await withBaseWorktree(workingDir, baseRef, async (ctx) => {
 		resolvedBaseSha = ctx.commitSha;
+		if (!await access(ctx.workingDir).then(() => true).catch(() => false)) {
+			logger.info(`Working directory "${inputs.workingDirectory}" does not exist on BASE (${ctx.commitSha.slice(0, 12)}); treating HEAD packages as new.`);
+			baseMeasurements = [];
+			return;
+		}
 		await prepare(ctx.workingDir, {
 			installScript: inputs.installScript,
 			buildScript: inputs.buildScript,

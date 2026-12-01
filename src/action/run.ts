@@ -1,3 +1,4 @@
+import { access } from 'node:fs/promises';
 import path from 'node:path';
 import * as core from '@actions/core';
 import * as github from '@actions/github';
@@ -66,6 +67,17 @@ export async function run(): Promise<void> {
       baseRef,
       async (ctx) => {
         resolvedBaseSha = ctx.commitSha;
+        const baseDirExists = await access(ctx.workingDir)
+          .then(() => true)
+          .catch(() => false);
+        if (!baseDirExists) {
+          logger.info(
+            `Working directory "${inputs.workingDirectory}" does not exist on BASE (${ctx.commitSha.slice(0, 12)}); treating HEAD packages as new.`,
+          );
+          baseMeasurements = [];
+          return;
+        }
+
         await Runner.prepare(ctx.workingDir, {
           installScript: inputs.installScript,
           buildScript: inputs.buildScript,
