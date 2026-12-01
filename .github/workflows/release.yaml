@@ -31,8 +31,9 @@ jobs:
       - name: Build bundle
         run: vp pack
 
-      - name: Update floating major tag
+      - name: Update release tag and floating major tag
         run: |
+          set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
           MAJOR_TAG="${TAG%%.*}"
           git config user.name "github-actions[bot]"
@@ -43,6 +44,23 @@ jobs:
             git commit -m "chore(release): build dist for ${TAG}"
             git tag -f "${TAG}"
             git push origin "refs/tags/${TAG}" --force
+          fi
+
+          if [[ ! "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Skipping floating major tag update for prerelease tag ${TAG}."
+            exit 0
+          fi
+
+          LATEST_IN_MAJOR="$(
+            git tag -l "${MAJOR_TAG}.*.*" \
+              | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+              | sort -V \
+              | tail -n 1
+          )"
+
+          if [[ "${LATEST_IN_MAJOR}" != "${TAG}" ]]; then
+            echo "Skipping ${MAJOR_TAG} update: ${LATEST_IN_MAJOR} is newer than ${TAG}."
+            exit 0
           fi
 
           git tag -f "${MAJOR_TAG}" "${TAG}"
