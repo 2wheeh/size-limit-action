@@ -361,4 +361,44 @@ describe('Action.run', () => {
     ]);
     expect(core.setFailed).not.toHaveBeenCalled();
   });
+
+  it('preserves child package manager detection when the root only resolves to default', async () => {
+    const repo = await createRepo();
+    await writeFile(
+      path.join(repo, 'package.json'),
+      JSON.stringify({ private: true, workspaces: ['packages/*'] }),
+    );
+    await writePackage(repo, 'app', 100);
+    await writeFile(
+      path.join(repo, 'packages/app/package.json'),
+      JSON.stringify({
+        name: 'app',
+        version: '1.0.100',
+        packageManager: 'yarn@4.5.0',
+        'size-limit': [{ name: 'bundle', path: 'dist/index.js', limit: 250 }],
+      }),
+    );
+    const baseSha = await commit(repo, 'Default root with yarn child');
+
+    await writeFile(
+      path.join(repo, 'packages/app/package.json'),
+      JSON.stringify({
+        name: 'app',
+        version: '1.0.110',
+        packageManager: 'yarn@4.5.0',
+        'size-limit': [{ name: 'bundle', path: 'dist/index.js', limit: 250 }],
+      }),
+    );
+    await commit(repo, 'Bump yarn child');
+    vi.stubEnv('INPUT_SKIP-HEAD-SETUP', 'true');
+
+    const { invocations } = await runAction(repo, baseSha);
+
+    expect(invocations).toEqual([
+      { bin: 'yarn', args: ['exec', 'size-limit', '--json'], cwd: 'head/packages/app' },
+      { bin: 'npm', args: ['install'], cwd: 'base' },
+      { bin: 'yarn', args: ['exec', 'size-limit', '--json'], cwd: 'base/packages/app' },
+    ]);
+    expect(core.setFailed).not.toHaveBeenCalled();
+  });
 });

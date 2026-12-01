@@ -54,7 +54,7 @@ export async function run(): Promise<void> {
 
   const headPackages = await Workspace.discover(workingDir, {
     packages: inputs.packages,
-    preferredPackageManager: headPm.name,
+    preferredPackageManager: headPm.source === 'default' ? undefined : headPm.name,
     logger,
   });
   logger.info(
@@ -64,7 +64,7 @@ export async function run(): Promise<void> {
   );
   const headMeasurements = await Runner.measure(headPackages, {
     extraArgs,
-    packageManager: headPm,
+    packageManager: headPm.source === 'default' ? undefined : headPm,
     logger,
   });
 
@@ -118,7 +118,7 @@ export async function run(): Promise<void> {
 
         const basePackages = await Workspace.discover(ctx.workingDir, {
           packages: inputs.packages,
-          preferredPackageManager: basePm.name,
+          preferredPackageManager: basePm.source === 'default' ? undefined : basePm.name,
           logger,
         });
         logger.info(
@@ -128,7 +128,7 @@ export async function run(): Promise<void> {
         );
         baseMeasurements = await Runner.measure(basePackages, {
           extraArgs,
-          packageManager: basePm,
+          packageManager: basePm.source === 'default' ? undefined : basePm,
           logger,
         });
       },

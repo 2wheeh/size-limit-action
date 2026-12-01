@@ -31967,13 +31967,13 @@ async function run() {
 	});
 	const headPackages = await discover(workingDir, {
 		packages: inputs.packages,
-		preferredPackageManager: headPm.name,
+		preferredPackageManager: headPm.source === "default" ? void 0 : headPm.name,
 		logger
 	});
 	logger.info(`Discovered ${headPackages.length} package(s) with size-limit config on HEAD: ${headPackages.map((p) => p.displayName).join(", ") || "(none)"}`);
 	const headMeasurements = await measure(headPackages, {
 		extraArgs,
-		packageManager: headPm,
+		packageManager: headPm.source === "default" ? void 0 : headPm,
 		logger
 	});
 	const parsedPayload = /* @__PURE__ */ safeParse(GitHubEventPayloadSchema, context.payload);
@@ -32008,13 +32008,13 @@ async function run() {
 		});
 		const basePackages = await discover(ctx.workingDir, {
 			packages: inputs.packages,
-			preferredPackageManager: basePm.name,
+			preferredPackageManager: basePm.source === "default" ? void 0 : basePm.name,
 			logger
 		});
 		logger.info(`Discovered ${basePackages.length} package(s) with size-limit config on BASE (${ctx.commitSha.slice(0, 12)}): ${basePackages.map((p) => p.displayName).join(", ") || "(none)"}`);
 		baseMeasurements = await measure(basePackages, {
 			extraArgs,
-			packageManager: basePm,
+			packageManager: basePm.source === "default" ? void 0 : basePm,
 			logger
 		});
 	}, { logger });
