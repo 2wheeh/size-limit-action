@@ -1,0 +1,129 @@
+import * as github from '@actions/github';
+import * as v from 'valibot';
+import { HttpErrorSchema, type CommentMode } from '../schemas/index.js';
+import type { Logger } from './Logger.js';
+import * as Markdown from './Markdown.js';
+
+export type Mode = CommentMode;
+
+export type Octokit = {
+  paginate: <T>(
+    fn: unknown,
+    params: { owner: string; repo: string; issue_number: number; per_page?: number },
+  ) => Promise<T[]>;
+  rest: {
+    issues: {
+      listComments: unknown;
+      createComment: (params: {
+        owner: string;
+        repo: string;
+        issue_number: number;
+        body: string;
+      }) => Promise<{ data: { id: number } }>;
+      updateComment: (params: {
+        owner: string;
+        repo: string;
+        comment_id: number;
+        body: string;
+      }) => Promise<{ data: { id: number } }>;
+    };
+  };
+};
+
+type IssueComment = {
+  id: number;
+  body?: string | null;
+};
+
+function getHttpStatus(error: unknown): number | undefined {
+  const parsed = v.safeParse(HttpErrorSchema, error);
+  return parsed.success ? parsed.output.status : undefined;
+}
+
+/**
+ * Creates or updates a PR comment identified by a hidden HTML marker.
+ *
+ * - Paginates all PR comments so long threads never create duplicates.
+ * - In `on-change` mode: skips creating a new comment when there are no changes,
+ *   but updates an existing comment so stale diffs are not left behind.
+ * - On HTTP 403 (e.g. fork PRs with read-only GITHUB_TOKEN), logs a warning and
+ *   returns `undefined` instead of failing the workflow.
+ */
+export async function upsert(params: upsert.Parameters): Promise<number | undefined> {
+  const { token, owner, repo, prNumber, commentId, commentMode, hasChanges, body, logger } = params;
+
+  if (commentMode === 'none') {
+    logger?.info('PR commenting disabled (comment-mode: none).');
+    return undefined;
+  }
+
+  if (!token && !params.octokit) {
+    logger?.warning('No github-token provided; skipping PR comment.');
+    return undefined;
+  }
+
+  const octokit: Octokit = params.octokit ?? (github.getOctokit(token) as unknown as Octokit);
+  const marker = Markdown.buildMarker(commentId);
+
+  try {
+    const comments = await octokit.paginate<IssueComment>(octokit.rest.issues.listComments, {
+      owner,
+      repo,
+      issue_number: prNumber,
+      per_page: 100,
+    });
+
+    const existing = comments.find((c) => typeof c.body === 'string' && c.body.includes(marker));
+
+    if (commentMode === 'on-change' && !hasChanges && !existing) {
+      logger?.info(
+        'No bundle size changes detected and no prior comment exists; skipping comment.',
+      );
+      return undefined;
+    }
+
+    if (existing) {
+      logger?.info(`Updating existing PR comment #${existing.id} (marker: ${commentId}).`);
+      const updated = await octokit.rest.issues.updateComment({
+        owner,
+        repo,
+        comment_id: existing.id,
+        body,
+      });
+      return updated.data.id;
+    }
+
+    logger?.info(`Creating PR comment on #${prNumber} (marker: ${commentId}).`);
+    const created = await octokit.rest.issues.createComment({
+      owner,
+      repo,
+      issue_number: prNumber,
+      body,
+    });
+    return created.data.id;
+  } catch (error) {
+    const status = getHttpStatus(error);
+    if (status === 403) {
+      logger?.warning(
+        'Insufficient permissions to write PR comment (HTTP 403 — common on fork PRs). Report has still been written to the Job Summary.',
+      );
+      return undefined;
+    }
+    throw error;
+  }
+}
+
+export declare namespace upsert {
+  type Parameters = {
+    token: string;
+    owner: string;
+    repo: string;
+    prNumber: number;
+    commentId: string;
+    commentMode: Mode;
+    hasChanges: boolean;
+    body: string;
+    octokit?: Octokit;
+    logger?: Logger;
+  };
+}

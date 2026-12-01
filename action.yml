@@ -1,0 +1,73 @@
+name: 'Size Limit Action'
+description: 'Zero-config bundle size tracking and PR reporting for single repos and monorepos using size-limit'
+branding:
+  icon: 'package'
+  color: 'blue'
+
+inputs:
+  github-token:
+    description: 'GitHub token used to create/update PR comments'
+    required: false
+    default: ${{ github.token }}
+  packages:
+    description: >-
+      "auto" to discover packages from pnpm-workspace.yaml (with root fallback),
+      or newline-separated glob patterns (supports !negation, "." for root package)
+    required: false
+    default: 'auto'
+  install-script:
+    description: >-
+      Dependency install command ("auto" runs "pnpm install --frozen-lockfile", "false" skips)
+    required: false
+    default: 'auto'
+  build-script:
+    description: >-
+      Build command ("auto" runs "pnpm run build" if root package.json has a build script, "false" skips)
+    required: false
+    default: 'auto'
+  skip-head-setup:
+    description: >-
+      Skip install-script and build-script on HEAD when already prepared in earlier workflow steps
+      (base worktree still runs install/build)
+    required: false
+    default: 'false'
+  size-limit-args:
+    description: 'Additional CLI arguments passed to size-limit --json in each package'
+    required: false
+    default: ''
+  base-ref:
+    description: >-
+      Git ref/SHA to compare against. Defaults to PR base commit (or push before SHA).
+      Set to "false" or "none" to skip base comparison and only check budgets on HEAD.
+    required: false
+    default: ''
+  comment-id:
+    description: 'Unique marker identifier for PR comment upsert (prevents matrix jobs overwriting each other)'
+    required: false
+    default: 'default'
+  comment-mode:
+    description: 'When to post/update PR comments: "always", "on-change", or "none"'
+    required: false
+    default: 'always'
+  fail-on-limit:
+    description: 'Fail the action if any size-limit entry exceeds its budget'
+    required: false
+    default: 'true'
+  working-directory:
+    description: 'Repository or monorepo root directory'
+    required: false
+    default: '.'
+
+outputs:
+  passed:
+    description: 'Whether all measured entries passed their size-limit budgets ("true" or "false")'
+  has-changes:
+    description: 'Whether any bundle size changed compared to base ("true" or "false")'
+  report-json:
+    description: 'Compact JSON representation of the base/head comparison report'
+  pr-comment-id:
+    description: 'GitHub comment ID created or updated (empty if no comment was written)'
+
+runs:
+  using: 'node24'
+  main: 'dist/index.js'

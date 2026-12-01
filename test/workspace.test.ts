@@ -1,0 +1,194 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vite-plus/test';
+import { Workspace, type Logger } from '../src/core/index.js';
+
+const tempDirs: string[] = [];
+
+async function makeTempRepo(): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'sla-workspace-test-'));
+  tempDirs.push(dir);
+  return dir;
+}
+
+async function writeJson(filePath: string, data: unknown): Promise<void> {
+  await mkdir(path.dirname(filePath), { recursive: true });
+  await writeFile(filePath, JSON.stringify(data, null, 2), 'utf8');
+}
+
+function createMockLogger(): { logger: Logger; warnings: string[] } {
+  const warnings: string[] = [];
+  return {
+    warnings,
+    logger: {
+      info: () => {},
+      debug: () => {},
+      warning: (msg) => warnings.push(msg),
+    },
+  };
+}
+
+afterEach(async () => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+describe('Workspace.discover', () => {
+  it('supports package.json "size-limit" key in single-package repos', async () => {
+    const dir = await makeTempRepo();
+    await writeJson(path.join(dir, 'package.json'), {
+      name: '@acme/pkg',
+      'size-limit': [{ path: 'dist/index.js', limit: '10 kB' }],
+    });
+
+    const packages = await Workspace.discover(dir);
+    expect(packages).toEqual([
+      expect.objectContaining({
+        key: '@acme/pkg',
+        relativePath: '.',
+        configFile: 'package.json',
+      }),
+    ]);
+  });
+
+  it.each(Workspace.CONFIG_FILES)('supports standalone config file %s', async (configFile) => {
+    const dir = await makeTempRepo();
+    await writeJson(path.join(dir, 'package.json'), { name: '@acme/pkg' });
+    await writeFile(path.join(dir, configFile), '[]', 'utf8');
+
+    const packages = await Workspace.discover(dir);
+    expect(packages).toHaveLength(1);
+    expect(packages[0]?.configFile).toBe(configFile);
+  });
+
+  it('returns empty array when no config exists', async () => {
+    const dir = await makeTempRepo();
+    await writeJson(path.join(dir, 'package.json'), { name: '@acme/no-config' });
+
+    expect(await Workspace.discover(dir)).toEqual([]);
+  });
+
+  it('does not inherit parent directory config for child packages', async () => {
+    const root = await makeTempRepo();
+    await writeFile(
+      path.join(root, 'pnpm-workspace.yaml'),
+      `packages:\n  - "packages/*"\n`,
+      'utf8',
+    );
+    await writeFile(path.join(root, '.size-limit.json'), '[]', 'utf8');
+    await writeJson(path.join(root, 'package.json'), { name: '@acme/root' });
+    await writeJson(path.join(root, 'packages/child/package.json'), { name: '@acme/child' });
+
+    const packages = await Workspace.discover(root);
+    expect(packages.map((p) => p.key)).toEqual(['@acme/root']);
+  });
+
+  it('auto-discovers packages from pnpm-workspace.yaml across all config formats', async () => {
+    const root = await makeTempRepo();
+    await writeFile(
+      path.join(root, 'pnpm-workspace.yaml'),
+      `packages:\n  - "packages/*"\n  - "!packages/ignored-*"\n`,
+      'utf8',
+    );
+
+    await writeJson(path.join(root, 'packages/alpha/package.json'), {
+      name: '@acme/alpha',
+      'size-limit': [{ path: 'dist/index.js', limit: '5 kB' }],
+    });
+
+    await writeJson(path.join(root, 'packages/beta/package.json'), {
+      name: '@acme/beta',
+    });
+    await writeFile(path.join(root, 'packages/beta/.size-limit.ts'), 'export default [];', 'utf8');
+
+    await mkdir(path.join(root, 'packages/gamma'), { recursive: true });
+    await writeFile(path.join(root, 'packages/gamma/.size-limit.jsonc'), '// comment\n[]', 'utf8');
+
+    await writeJson(path.join(root, 'packages/no-limit/package.json'), {
+      name: '@acme/no-limit',
+    });
+
+    await writeJson(path.join(root, 'packages/ignored-pkg/package.json'), {
+      name: '@acme/ignored',
+      'size-limit': [],
+    });
+
+    const packages = await Workspace.discover(root, { packages: 'auto' });
+    expect(packages.map((p) => ({ key: p.key, rel: p.relativePath, cfg: p.configFile }))).toEqual([
+      { key: '@acme/alpha', rel: 'packages/alpha', cfg: 'package.json' },
+      { key: '@acme/beta', rel: 'packages/beta', cfg: '.size-limit.ts' },
+      { key: 'packages/gamma', rel: 'packages/gamma', cfg: '.size-limit.jsonc' },
+    ]);
+  });
+
+  it('includes root package if root has size-limit config in a pnpm monorepo', async () => {
+    const root = await makeTempRepo();
+    await writeFile(
+      path.join(root, 'pnpm-workspace.yaml'),
+      `packages:\n  - "packages/*"\n`,
+      'utf8',
+    );
+    await writeJson(path.join(root, 'package.json'), { name: '@acme/root' });
+    await writeFile(path.join(root, '.size-limit'), '[]', 'utf8');
+    await writeJson(path.join(root, 'packages/sub/package.json'), {
+      name: '@acme/sub',
+      'size-limit': [],
+    });
+
+    const packages = await Workspace.discover(root);
+    expect(packages.map((p) => p.key)).toEqual(['@acme/root', '@acme/sub']);
+  });
+
+  it('supports explicit multiline glob patterns with negation and warns when config is missing', async () => {
+    const root = await makeTempRepo();
+    await writeJson(path.join(root, 'packages/web/package.json'), {
+      name: '@acme/web',
+      'size-limit': [],
+    });
+    await writeJson(path.join(root, 'packages/web-internal/package.json'), {
+      name: '@acme/web-internal',
+      'size-limit': [],
+    });
+    await writeJson(path.join(root, 'packages/web-empty/package.json'), {
+      name: '@acme/web-empty',
+    });
+
+    const { logger, warnings } = createMockLogger();
+    const packages = await Workspace.discover(root, {
+      packages: 'packages/web*\n!packages/web-internal\n',
+      logger,
+    });
+
+    expect(packages.map((p) => p.key)).toEqual(['@acme/web']);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('packages/web-empty');
+  });
+
+  it('disambiguates duplicate package names by falling back to relative paths', async () => {
+    const root = await makeTempRepo();
+    await writeFile(
+      path.join(root, 'pnpm-workspace.yaml'),
+      `packages:\n  - "packages/*"\n`,
+      'utf8',
+    );
+    await writeJson(path.join(root, 'packages/a/package.json'), {
+      name: 'dup-name',
+      'size-limit': [],
+    });
+    await writeJson(path.join(root, 'packages/b/package.json'), {
+      name: 'dup-name',
+      'size-limit': [],
+    });
+
+    const { logger, warnings } = createMockLogger();
+    const packages = await Workspace.discover(root, { logger });
+
+    expect(packages.map((p) => p.key)).toEqual(['packages/a', 'packages/b']);
+    expect(warnings).toHaveLength(2);
+  });
+});

@@ -1,0 +1,49 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: voidzero-dev/setup-vp@v1
+        with:
+          cache: true
+
+      - name: Install dependencies
+        run: vp install --frozen-lockfile
+
+      - name: Verify checks & tests
+        run: |
+          vp check
+          vp test run
+
+      - name: Build bundle
+        run: vp pack
+
+      - name: Update floating major tag
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          MAJOR_TAG="${TAG%%.*}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if ! git diff --quiet dist/index.js; then
+            git add -f dist/index.js
+            git commit -m "chore(release): build dist for ${TAG}"
+            git tag -f "${TAG}"
+            git push origin "refs/tags/${TAG}" --force
+          fi
+
+          git tag -f "${MAJOR_TAG}" "${TAG}"
+          git push origin "refs/tags/${MAJOR_TAG}" --force
