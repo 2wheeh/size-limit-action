@@ -102,7 +102,7 @@ async function measureOne(
     });
 
     try {
-      const entries = parseSizeLimitOutput(result.stdout);
+      const entries = parseSizeLimitOutput(result.stdout, result.exitCode);
       logger?.info(
         `Measured ${entries.length} entr${entries.length === 1 ? 'y' : 'ies'} in ${pkg.displayName}`,
       );

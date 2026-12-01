@@ -21959,10 +21959,12 @@ function tryExtractTrailingJson(stdout) {
 * Parses `size-limit --json` stdout into normalized entry results.
 *
 * - Budget exceeded: `size-limit --json` exits with code 1 while emitting a valid JSON array (`passed: false`).
+* - Missing files (`config.missed`): `size-limit --json` exits with code 1 while emitting `size: 0, passed: true`;
+*   any non-zero exit code without a `passed: false` entry is treated as a measurement error.
 * - Internal/config error: emits `{ "error": "..." }`.
 * - Stdout noise: recovers trailing JSON payload if leading warnings were printed.
 */
-function parseSizeLimitOutput(stdout) {
+function parseSizeLimitOutput(stdout, exitCode = 0) {
 	const trimmed = stdout.trim();
 	if (trimmed.length === 0) throw new Error("size-limit produced empty output.");
 	let parsed;
@@ -21978,6 +21980,7 @@ function parseSizeLimitOutput(stdout) {
 	const result = /* @__PURE__ */ safeParse(SizeLimitOutputSchema, parsed);
 	if (!result.success) throw new Error(`Invalid size-limit JSON output: ${/* @__PURE__ */ summarize(result.issues)}`);
 	if (!Array.isArray(result.output)) throw new Error(`size-limit reported an error:\n${result.output.error}`);
+	if (exitCode !== 0 && !result.output.some((entry) => entry.passed === false)) throw new Error(`size-limit exited with code ${exitCode} without any exceeded budget (e.g. missing bundle files matching configured path).`);
 	return result.output;
 }
 // src/core/Runner.ts
@@ -22042,7 +22045,7 @@ async function measureOne(pkg, extraArgs, logger) {
 			ignoreReturnCode: true
 		});
 		try {
-			const entries = parseSizeLimitOutput(result.stdout);
+			const entries = parseSizeLimitOutput(result.stdout, result.exitCode);
 			logger?.info(`Measured ${entries.length} entr${entries.length === 1 ? "y" : "ies"} in ${pkg.displayName}`);
 			return {
 				key: pkg.key,

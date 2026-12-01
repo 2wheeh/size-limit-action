@@ -107,10 +107,12 @@ function tryExtractTrailingJson(stdout: string): unknown | undefined {
  * Parses `size-limit --json` stdout into normalized entry results.
  *
  * - Budget exceeded: `size-limit --json` exits with code 1 while emitting a valid JSON array (`passed: false`).
+ * - Missing files (`config.missed`): `size-limit --json` exits with code 1 while emitting `size: 0, passed: true`;
+ *   any non-zero exit code without a `passed: false` entry is treated as a measurement error.
  * - Internal/config error: emits `{ "error": "..." }`.
  * - Stdout noise: recovers trailing JSON payload if leading warnings were printed.
  */
-export function parseSizeLimitOutput(stdout: string): SizeLimitEntry[] {
+export function parseSizeLimitOutput(stdout: string, exitCode = 0): SizeLimitEntry[] {
   const trimmed = stdout.trim();
   if (trimmed.length === 0) {
     throw new Error('size-limit produced empty output.');
@@ -135,6 +137,12 @@ export function parseSizeLimitOutput(stdout: string): SizeLimitEntry[] {
 
   if (!Array.isArray(result.output)) {
     throw new Error(`size-limit reported an error:\n${result.output.error}`);
+  }
+
+  if (exitCode !== 0 && !result.output.some((entry) => entry.passed === false)) {
+    throw new Error(
+      `size-limit exited with code ${exitCode} without any exceeded budget (e.g. missing bundle files matching configured path).`,
+    );
   }
 
   return result.output;

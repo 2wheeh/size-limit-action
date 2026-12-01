@@ -75,6 +75,28 @@ describe('parseSizeLimitOutput', () => {
     expect(() => parseSizeLimitOutput(raw)).toThrow(/Can not find config/);
   });
 
+  it('allows non-zero exit code when at least one entry failed its budget', () => {
+    const raw = JSON.stringify([
+      { name: 'index', passed: true, size: 1000, sizeLimit: 2000 },
+      { name: 'actions', passed: false, size: 5200, sizeLimit: 5000 },
+    ]);
+
+    expect(parseSizeLimitOutput(raw, 1)).toEqual([
+      { name: 'index', passed: true, size: 1000, sizeLimit: 2000 },
+      { name: 'actions', passed: false, size: 5200, sizeLimit: 5000 },
+    ]);
+  });
+
+  it('throws when size-limit exits non-zero without a budget failure (e.g. missing bundle files)', () => {
+    const missingFilesOutput = JSON.stringify([
+      { name: 'dist/*.js', passed: true, size: 0, sizeLimit: 5000 },
+    ]);
+
+    expect(() => parseSizeLimitOutput(missingFilesOutput, 1)).toThrow(
+      /exited with code 1 without any exceeded budget/,
+    );
+  });
+
   it('throws when output is empty or non-JSON', () => {
     expect(() => parseSizeLimitOutput('   ')).toThrow(/empty output/);
     expect(() => parseSizeLimitOutput('not json at all')).toThrow(/Failed to parse/);
