@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -103,5 +103,27 @@ describe('Git.withBaseWorktree', () => {
 
     // Temporary worktree directory was cleaned up
     await expect(access(capturedWorktreeRoot)).rejects.toThrow();
+  });
+
+  it('resolves base worktree subpath correctly even when working-directory goes through a symlink', async () => {
+    const { dir, baseSha } = await createTempGitRepo();
+    const linkParent = await mkdtemp(path.join(os.tmpdir(), 'sla-git-symlink-'));
+    tempDirs.push(linkParent);
+    const repoLink = path.join(linkParent, 'repo-link');
+    await symlink(dir, repoLink, 'dir');
+
+    const symlinkedWorkingDir = path.join(repoLink, 'workspace');
+    const observed = await Git.withBaseWorktree(symlinkedWorkingDir, baseSha, async (ctx) => {
+      const content = await readFile(path.join(ctx.workingDir, 'data.txt'), 'utf8');
+      return {
+        workingDirInsideWorktree: ctx.workingDir.startsWith(ctx.worktreeRoot),
+        content,
+      };
+    });
+
+    expect(observed).toEqual({
+      workingDirInsideWorktree: true,
+      content: 'base-version',
+    });
   });
 });

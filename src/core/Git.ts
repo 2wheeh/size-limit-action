@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { getExecOutput } from '@actions/exec';
@@ -150,9 +150,14 @@ export async function withBaseWorktree<T>(
   options: withBaseWorktree.Options = {},
 ): Promise<T> {
   const { logger } = options;
-  const absWorkingDir = path.resolve(workingDirectory);
-  const repoRoot = await getTopLevel(absWorkingDir);
+  const absWorkingDir = await realpath(path.resolve(workingDirectory));
+  const repoRoot = await realpath(await getTopLevel(absWorkingDir));
   const relWorkingDir = path.relative(repoRoot, absWorkingDir);
+  if (relWorkingDir.startsWith('..') || path.isAbsolute(relWorkingDir)) {
+    throw new Error(
+      `Working directory "${absWorkingDir}" is outside git repository root "${repoRoot}".`,
+    );
+  }
 
   const commitSha = await ensureCommitAvailable(baseRef, repoRoot, logger);
   const tempBase = process.env.RUNNER_TEMP || os.tmpdir();

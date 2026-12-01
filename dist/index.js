@@ -11,7 +11,7 @@ import { StringDecoder } from "string_decoder";
 import * as child from "child_process";
 import { setTimeout as setTimeout$1 } from "timers";
 import path from "node:path";
-import { access, mkdtemp, readFile, rm } from "node:fs/promises";
+import { access, mkdtemp, readFile, realpath as realpath$1, rm } from "node:fs/promises";
 import os$1 from "node:os";
 import { fileURLToPath } from "url";
 import { createRequire as createRequire$1 } from "module";
@@ -21827,9 +21827,10 @@ async function resolveBaseRef(inputBaseRef, options) {
 */
 async function withBaseWorktree(workingDirectory, baseRef, fn, options = {}) {
 	const { logger } = options;
-	const absWorkingDir = path.resolve(workingDirectory);
-	const repoRoot = await getTopLevel(absWorkingDir);
+	const absWorkingDir = await realpath$1(path.resolve(workingDirectory));
+	const repoRoot = await realpath$1(await getTopLevel(absWorkingDir));
 	const relWorkingDir = path.relative(repoRoot, absWorkingDir);
+	if (relWorkingDir.startsWith("..") || path.isAbsolute(relWorkingDir)) throw new Error(`Working directory "${absWorkingDir}" is outside git repository root "${repoRoot}".`);
 	const commitSha = await ensureCommitAvailable(baseRef, repoRoot, logger);
 	const tempBase = process.env.RUNNER_TEMP || os$1.tmpdir();
 	const tmpDir = await mkdtemp(path.join(tempBase, "size-limit-base-"));
