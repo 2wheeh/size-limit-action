@@ -94,6 +94,61 @@ describe('PackageManager.detect', () => {
     });
   });
 
+  it.each([
+    {
+      declaration: 'packageManager',
+      manifest: {
+        packageManager: 'yarn@4.5.0',
+        devEngines: { packageManager: { name: 'yarn', version: '1.22.22' } },
+      },
+    },
+    {
+      declaration: 'a devEngines.packageManager object',
+      manifest: { devEngines: { packageManager: { name: 'yarn', version: '4.5.0' } } },
+    },
+    {
+      declaration: 'the first matching devEngines.packageManager array entry',
+      manifest: {
+        packageManager: 'pnpm@10.34.9',
+        devEngines: {
+          packageManager: [
+            { name: 'npm', version: '11.0.0' },
+            { name: 'YARN', version: '4.5.0' },
+            { name: 'yarn', version: '1.22.22' },
+          ],
+        },
+      },
+    },
+  ])(
+    'preserves the Yarn version hint from $declaration with explicit input',
+    async ({ manifest }) => {
+      const dir = await makeRepo();
+      await writeManifest(dir, manifest);
+      expect(await PackageManager.detect(dir, { packageManager: 'yarn' })).toEqual({
+        name: 'yarn',
+        source: 'input',
+        hasLockfile: false,
+        yarnVariant: 'berry',
+      });
+    },
+  );
+
+  it.each(['pnpm@10.34.9', 'invalid'])(
+    'overrides packageManager "%s" without warnings with explicit input',
+    async (packageManager) => {
+      const dir = await makeRepo();
+      const logger = mockLogger();
+      await writeManifest(dir, { packageManager });
+      expect(await PackageManager.detect(dir, { packageManager: 'yarn', logger })).toEqual({
+        name: 'yarn',
+        source: 'input',
+        hasLockfile: false,
+        yarnVariant: 'classic',
+      });
+      expect(logger.warning).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(['foo@1.0.0', 'invalid', 'npm@'])(
     'warns and falls through for packageManager "%s"',
     async (value) => {
@@ -271,9 +326,13 @@ describe('PackageManager.detect', () => {
         source,
         hasLockfile: true,
       });
-      expect(logger.warning).toHaveBeenCalledExactlyOnceWith(
-        expect.stringContaining('pnpm-lock.yaml, package-lock.json. Using npm.'),
-      );
+      if (source === 'input') {
+        expect(logger.warning).not.toHaveBeenCalled();
+      } else {
+        expect(logger.warning).toHaveBeenCalledExactlyOnceWith(
+          expect.stringContaining('pnpm-lock.yaml, package-lock.json. Using npm.'),
+        );
+      }
     },
   );
 
@@ -325,6 +384,25 @@ describe('PackageManager.detect', () => {
 });
 
 describe('PackageManager commands', () => {
+  it.each([
+    { preferRootBinary: true, prefix: ['run', '--top-level', '--binaries-only'] },
+    { preferRootBinary: false, prefix: ['exec'] },
+  ])('resolves the Yarn Berry command with preferRootBinary=$preferRootBinary', (options) => {
+    const pm: PackageManager.Detected = {
+      name: 'yarn',
+      yarnVariant: 'berry',
+      source: 'input',
+      hasLockfile: true,
+    };
+    const { preferRootBinary, prefix } = options;
+    expect(
+      PackageManager.resolveSizeLimitCommand(pm, ['--hide-passed'], { preferRootBinary }),
+    ).toEqual({
+      command: 'yarn',
+      args: [...prefix, 'size-limit', '--json', '--hide-passed'],
+    });
+  });
+
   it.each([
     {
       name: 'pnpm',

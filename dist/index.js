@@ -20859,6 +20859,21 @@ function _addIssue(context, label, dataset, config$1, other) {
 	else dataset.issues = [issue];
 }
 /**
+* Disallows inherited object properties and prevents object prototype
+* pollution by disallowing certain keys.
+*
+* @param object The object to check.
+* @param key The key to check.
+*
+* @returns Whether the key is allowed.
+*
+* @internal
+*/
+/* @__NO_SIDE_EFFECTS__ */
+function _isValidObjectKey(object$1, key) {
+	return Object.prototype.hasOwnProperty.call(object$1, key) && key !== "__proto__" && key !== "prototype" && key !== "constructor";
+}
+/**
 * Joins multiple `expects` values with the given separator.
 *
 * @param values The `expects` values.
@@ -21220,6 +21235,71 @@ function picklist(options, message$1) {
 	});
 }
 /* @__NO_SIDE_EFFECTS__ */
+function record(key, value$1, message$1) {
+	return _standardSchema({
+		kind: "schema",
+		type: "record",
+		reference: record,
+		expects: "Object",
+		async: false,
+		key,
+		value: value$1,
+		message: message$1,
+		"~run"(dataset, config$1) {
+			const input = dataset.value;
+			if (input && typeof input === "object") {
+				dataset.typed = true;
+				dataset.value = {};
+				for (const entryKey in input) if (/* @__PURE__ */ _isValidObjectKey(input, entryKey)) {
+					const entryValue = input[entryKey];
+					const keyDataset = this.key["~run"]({ value: entryKey }, config$1);
+					if (keyDataset.issues) {
+						const pathItem = {
+							type: "object",
+							origin: "key",
+							input,
+							key: entryKey,
+							value: entryValue
+						};
+						for (const issue of keyDataset.issues) {
+							issue.path = [pathItem];
+							dataset.issues?.push(issue);
+						}
+						if (!dataset.issues) dataset.issues = keyDataset.issues;
+						if (config$1.abortEarly) {
+							dataset.typed = false;
+							break;
+						}
+					}
+					const valueDataset = this.value["~run"]({ value: entryValue }, config$1);
+					if (valueDataset.issues) {
+						const pathItem = {
+							type: "object",
+							origin: "value",
+							input,
+							key: entryKey,
+							value: entryValue
+						};
+						for (const issue of valueDataset.issues) {
+							if (issue.path) issue.path.unshift(pathItem);
+							else issue.path = [pathItem];
+							dataset.issues?.push(issue);
+						}
+						if (!dataset.issues) dataset.issues = valueDataset.issues;
+						if (config$1.abortEarly) {
+							dataset.typed = false;
+							break;
+						}
+					}
+					if (!keyDataset.typed || !valueDataset.typed) dataset.typed = false;
+					if (keyDataset.typed) dataset.value[keyDataset.value] = valueDataset.value;
+				}
+			} else _addIssue(this, "type", dataset, config$1);
+			return dataset;
+		}
+	});
+}
+/* @__NO_SIDE_EFFECTS__ */
 function string(message$1) {
 	return _standardSchema({
 		kind: "schema",
@@ -21410,12 +21490,17 @@ const DevEnginesPackageManagerSchema = /* @__PURE__ */ union([DevEngineEntrySche
 	return result.success ? [result.output] : [];
 })))]);
 const WorkspacePatternsSchema = /* @__PURE__ */ pipe(/* @__PURE__ */ array(/* @__PURE__ */ fallback(/* @__PURE__ */ pipe(/* @__PURE__ */ string(), /* @__PURE__ */ trim()), "")), /* @__PURE__ */ transform((items) => items.filter((item) => item.length > 0)));
+const PackageJsonWorkspacesSchema = /* @__PURE__ */ union([WorkspacePatternsSchema, /* @__PURE__ */ pipe(/* @__PURE__ */ object({ packages: /* @__PURE__ */ optional(/* @__PURE__ */ fallback(WorkspacePatternsSchema, [])) }), /* @__PURE__ */ transform((obj) => obj.packages ?? []))]);
+const DependenciesMapSchema = /* @__PURE__ */ fallback(/* @__PURE__ */ optional(/* @__PURE__ */ record(/* @__PURE__ */ string(), /* @__PURE__ */ unknown())), void 0);
 const PackageJsonSchema = /* @__PURE__ */ object({
 	name: /* @__PURE__ */ fallback(/* @__PURE__ */ optional(NonEmptyTrimmedStringSchema), void 0),
 	"size-limit": /* @__PURE__ */ optional(/* @__PURE__ */ unknown()),
+	dependencies: DependenciesMapSchema,
+	devDependencies: DependenciesMapSchema,
+	optionalDependencies: DependenciesMapSchema,
 	packageManager: /* @__PURE__ */ fallback(/* @__PURE__ */ optional(NonEmptyTrimmedStringSchema), void 0),
 	devEngines: /* @__PURE__ */ fallback(/* @__PURE__ */ optional(/* @__PURE__ */ object({ packageManager: /* @__PURE__ */ fallback(/* @__PURE__ */ optional(DevEnginesPackageManagerSchema), void 0) })), void 0),
-	workspaces: /* @__PURE__ */ fallback(/* @__PURE__ */ optional(/* @__PURE__ */ union([WorkspacePatternsSchema, /* @__PURE__ */ pipe(/* @__PURE__ */ object({ packages: /* @__PURE__ */ optional(/* @__PURE__ */ fallback(WorkspacePatternsSchema, [])) }), /* @__PURE__ */ transform((obj) => obj.packages ?? []))])), void 0),
+	workspaces: /* @__PURE__ */ fallback(/* @__PURE__ */ optional(PackageJsonWorkspacesSchema), void 0),
 	scripts: /* @__PURE__ */ fallback(/* @__PURE__ */ optional(/* @__PURE__ */ object({ build: /* @__PURE__ */ fallback(/* @__PURE__ */ optional(NonEmptyTrimmedStringSchema), void 0) })), void 0)
 });
 const PnpmWorkspaceSchema = /* @__PURE__ */ object({ packages: /* @__PURE__ */ optional(/* @__PURE__ */ fallback(WorkspacePatternsSchema, [])) });
@@ -21930,6 +22015,13 @@ async function readPackageJson(dir) {
 		return;
 	}
 }
+function hasPackageDependency(pkgJson, dependencyName) {
+	return [
+		pkgJson?.dependencies,
+		pkgJson?.devDependencies,
+		pkgJson?.optionalDependencies
+	].some((dependencies) => dependencies !== void 0 && Object.hasOwn(dependencies, dependencyName));
+}
 async function hasRootBuildScript(dir) {
 	return (await readPackageJson(dir))?.scripts?.build !== void 0;
 }
@@ -21966,10 +22058,11 @@ const CONFIG_FILES$1 = [
 		files: ["bunfig.toml"]
 	}
 ];
+const PACKAGE_MANAGER_DECLARATION = /^\^?(pnpm|npm|yarn|bun)@(.+)$/i;
 function findManifestManager(pkgJson, logger) {
 	const declaration = pkgJson?.packageManager;
 	if (declaration !== void 0) {
-		const match = /^\^?(pnpm|npm|yarn|bun)@(.+)$/i.exec(declaration);
+		const match = PACKAGE_MANAGER_DECLARATION.exec(declaration);
 		const name = PackageManagerNameSchema.options.find((option) => option === match?.[1]?.toLowerCase());
 		if (name) return {
 			name,
@@ -21991,6 +22084,14 @@ function findManifestManager(pkgJson, logger) {
 		}
 		logger?.warning("No supported package manager found in package.json \"devEngines.packageManager\".");
 	}
+}
+function findMatchingVersionHint(pkgJson, targetName) {
+	const declaration = pkgJson?.packageManager;
+	const match = declaration === void 0 ? null : PACKAGE_MANAGER_DECLARATION.exec(declaration);
+	if (match?.[1]?.toLowerCase() === targetName) return match[2];
+	const devEnginesManager = pkgJson?.devEngines?.packageManager;
+	if (devEnginesManager === void 0) return void 0;
+	return (Array.isArray(devEnginesManager) ? devEnginesManager : [devEnginesManager]).find((entry) => entry.name.toLowerCase() === targetName)?.version;
 }
 async function readYarnLockHeader(dir) {
 	try {
@@ -22031,9 +22132,11 @@ async function detect(dir, options = {}) {
 		name,
 		files: candidates.filter((file) => files.has(file))
 	})).filter((lock) => lock.files.length > 0);
-	let selection = packageManager === "auto" ? findManifestManager(await readPackageJson(dir), logger) : {
+	const pkgJson = await readPackageJson(dir);
+	let selection = packageManager === "auto" ? findManifestManager(pkgJson, logger) : {
 		name: packageManager,
-		source: "input"
+		source: "input",
+		versionHint: findMatchingVersionHint(pkgJson, packageManager)
 	};
 	if (!selection && lockfiles[0]) selection = {
 		name: lockfiles[0].name,
@@ -22050,7 +22153,7 @@ async function detect(dir, options = {}) {
 		};
 	}
 	const { name, source, versionHint } = selection;
-	if (lockfiles.length > 1) {
+	if (packageManager === "auto" && lockfiles.length > 1) {
 		const filenames = lockfiles.flatMap((lock) => lock.files).join(", ");
 		logger?.warning(`Multiple package manager lockfiles found in ${dir}: ${filenames}. Using ${name}.`);
 	}
@@ -22082,7 +22185,7 @@ function resolveInstallCommand(pm) {
 function resolveBuildCommand(pm) {
 	return `${pm.name} run build`;
 }
-function resolveSizeLimitCommand(pm, extraArgs = []) {
+function resolveSizeLimitCommand(pm, extraArgs = [], options = {}) {
 	const args = [
 		"size-limit",
 		"--json",
@@ -22106,10 +22209,19 @@ function resolveSizeLimitCommand(pm, extraArgs = []) {
 				...args
 			]
 		};
-		case "yarn": return {
-			command: "yarn",
-			args: [pm.yarnVariant === "berry" ? "exec" : "--silent", ...args]
-		};
+		case "yarn":
+			if (pm.yarnVariant === "berry") return {
+				command: "yarn",
+				args: [...options.preferRootBinary ? [
+					"run",
+					"--top-level",
+					"--binaries-only"
+				] : ["exec"], ...args]
+			};
+			return {
+				command: "yarn",
+				args: ["--silent", ...args]
+			};
 		case "bun": return {
 			command: "bun",
 			args: [
@@ -22302,13 +22414,13 @@ function resolveWorkspaceRoot(pkg) {
 	const upSegments = pkg.relativePath.split("/").filter((segment) => segment !== "" && segment !== ".").map(() => "..");
 	return path.resolve(pkg.dir, ...upSegments);
 }
-async function measureOne(pkg, { extraArgs = [], packageManager, exec = getExecOutput, logger }, rootPmCache) {
+async function measureOne(pkg, { extraArgs = [], packageManager, exec = getExecOutput, logger }, rootPmCache, getRootPkgJson) {
 	const run = async () => {
 		logger?.info(`Measuring ${pkg.displayName} (${pkg.relativePath}, config: ${pkg.configFile})`);
+		const absPkgDir = path.resolve(pkg.dir);
+		const rootDir = resolveWorkspaceRoot(pkg);
 		let pm = packageManager;
 		if (!pm) {
-			const absPkgDir = path.resolve(pkg.dir);
-			const rootDir = resolveWorkspaceRoot(pkg);
 			let rootDetection = rootPmCache.get(rootDir);
 			if (!rootDetection) {
 				rootDetection = detect(rootDir, { logger });
@@ -22317,7 +22429,12 @@ async function measureOne(pkg, { extraArgs = [], packageManager, exec = getExecO
 			const rootPm = await rootDetection;
 			pm = rootDir === absPkgDir || rootPm.source !== "default" ? rootPm : await detect(absPkgDir, { logger });
 		}
-		const { command, args } = resolveSizeLimitCommand(pm, extraArgs);
+		let preferRootBinary = false;
+		if (absPkgDir !== rootDir && pm.name === "yarn" && pm.yarnVariant === "berry") {
+			const [childPkgJson, rootPkgJson] = await Promise.all([readPackageJson(absPkgDir), getRootPkgJson(rootDir)]);
+			preferRootBinary = !hasPackageDependency(childPkgJson, "size-limit") && hasPackageDependency(rootPkgJson, "size-limit");
+		}
+		const { command, args } = resolveSizeLimitCommand(pm, extraArgs, { preferRootBinary });
 		let result;
 		try {
 			result = await exec(command, args, {
@@ -22350,7 +22467,16 @@ async function measureOne(pkg, { extraArgs = [], packageManager, exec = getExecO
 async function measure(packages, options = {}) {
 	const results = [];
 	const rootPmCache = /* @__PURE__ */ new Map();
-	for (const pkg of packages) results.push(await measureOne(pkg, options, rootPmCache));
+	const rootPkgJsonCache = /* @__PURE__ */ new Map();
+	const getRootPkgJson = (rootDir) => {
+		let pkgJson = rootPkgJsonCache.get(rootDir);
+		if (!pkgJson) {
+			pkgJson = readPackageJson(rootDir);
+			rootPkgJsonCache.set(rootDir, pkgJson);
+		}
+		return pkgJson;
+	};
+	for (const pkg of packages) results.push(await measureOne(pkg, options, rootPmCache, getRootPkgJson));
 	return results;
 }
 // node_modules/.pnpm/fdir@6.5.0_picomatch@4.0.7/node_modules/fdir/dist/index.mjs

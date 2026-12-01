@@ -34,6 +34,8 @@ const CONFIG_FILES = [
   { name: 'bun', files: ['bunfig.toml'] },
 ] as const;
 
+const PACKAGE_MANAGER_DECLARATION = /^\^?(pnpm|npm|yarn|bun)@(.+)$/i;
+
 type Selection = { name: Name; source: Source; versionHint?: string };
 
 function findManifestManager(
@@ -42,7 +44,7 @@ function findManifestManager(
 ): Selection | undefined {
   const declaration = pkgJson?.packageManager;
   if (declaration !== undefined) {
-    const match = /^\^?(pnpm|npm|yarn|bun)@(.+)$/i.exec(declaration);
+    const match = PACKAGE_MANAGER_DECLARATION.exec(declaration);
     const name = PackageManagerNameSchema.options.find(
       (option) => option === match?.[1]?.toLowerCase(),
     );
@@ -69,6 +71,20 @@ function findManifestManager(
   }
 
   return undefined;
+}
+
+function findMatchingVersionHint(
+  pkgJson: PackageJson | undefined,
+  targetName: Name,
+): string | undefined {
+  const declaration = pkgJson?.packageManager;
+  const match = declaration === undefined ? null : PACKAGE_MANAGER_DECLARATION.exec(declaration);
+  if (match?.[1]?.toLowerCase() === targetName) return match[2];
+
+  const devEnginesManager = pkgJson?.devEngines?.packageManager;
+  if (devEnginesManager === undefined) return undefined;
+  const entries = Array.isArray(devEnginesManager) ? devEnginesManager : [devEnginesManager];
+  return entries.find((entry) => entry.name.toLowerCase() === targetName)?.version;
 }
 
 async function readYarnLockHeader(dir: string): Promise<string> {
@@ -120,10 +136,15 @@ export async function detect(dir: string, options: detect.Options = {}): Promise
     files: candidates.filter((file) => files.has(file)),
   })).filter((lock) => lock.files.length > 0);
 
+  const pkgJson = await readPackageJson(dir);
   let selection: Selection | undefined =
     packageManager === 'auto'
-      ? findManifestManager(await readPackageJson(dir), logger)
-      : { name: packageManager, source: 'input' };
+      ? findManifestManager(pkgJson, logger)
+      : {
+          name: packageManager,
+          source: 'input',
+          versionHint: findMatchingVersionHint(pkgJson, packageManager),
+        };
 
   if (!selection && lockfiles[0]) {
     selection = { name: lockfiles[0].name, source: 'lockfile' };
@@ -138,7 +159,7 @@ export async function detect(dir: string, options: detect.Options = {}): Promise
   }
 
   const { name, source, versionHint } = selection;
-  if (lockfiles.length > 1) {
+  if (packageManager === 'auto' && lockfiles.length > 1) {
     const filenames = lockfiles.flatMap((lock) => lock.files).join(', ');
     logger?.warning(
       `Multiple package manager lockfiles found in ${dir}: ${filenames}. Using ${name}.`,
@@ -190,6 +211,7 @@ export function resolveBuildCommand(pm: Detected): string {
 export function resolveSizeLimitCommand(
   pm: Detected,
   extraArgs: string[] = [],
+  options: resolveSizeLimitCommand.Options = {},
 ): { command: string; args: string[] } {
   const args = ['size-limit', '--json', ...extraArgs.filter((arg) => arg !== '--json')];
   switch (pm.name) {
@@ -198,8 +220,20 @@ export function resolveSizeLimitCommand(
     case 'npm':
       return { command: 'npm', args: ['exec', '--no', '--', ...args] };
     case 'yarn':
-      return { command: 'yarn', args: [pm.yarnVariant === 'berry' ? 'exec' : '--silent', ...args] };
+      if (pm.yarnVariant === 'berry') {
+        const prefix = options.preferRootBinary
+          ? ['run', '--top-level', '--binaries-only']
+          : ['exec'];
+        return { command: 'yarn', args: [...prefix, ...args] };
+      }
+      return { command: 'yarn', args: ['--silent', ...args] };
     case 'bun':
       return { command: 'bun', args: ['x', '--no-install', ...args] };
   }
+}
+
+export declare namespace resolveSizeLimitCommand {
+  type Options = {
+    preferRootBinary?: boolean;
+  };
 }

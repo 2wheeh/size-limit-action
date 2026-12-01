@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { PackageManager, Runner } from '../src/core/index.js';
 import type { Logger, Workspace } from '../src/core/index.js';
 import { createSanitizedChildEnv, scrubTokenInputEnv } from '../src/internal/env.js';
-import { hasRootBuildScript } from '../src/internal/packageJson.js';
+import * as PackageJson from '../src/internal/packageJson.js';
 import { parseCliArgs, parseSizeLimitOutput } from '../src/internal/sizeLimit.js';
 
 const tempDirs: string[] = [];
@@ -305,6 +305,51 @@ describe('Runner.measure', () => {
     expect(detect).toHaveBeenCalledExactlyOnceWith(root, { logger: undefined });
   });
 
+  it.each([
+    { mode: 'auto-detection', preDetected: false },
+    { mode: 'a pre-detected package manager', preDetected: true },
+  ])(
+    'uses the root Yarn Berry binary when the child has no dependency with $mode',
+    async ({ preDetected }) => {
+      const root = await makeTempRepo();
+      const devDependencies = { 'size-limit': '^11.0.0' };
+      await Promise.all([
+        writeFile(path.join(root, 'yarn.lock'), '__metadata:\n  version: 8\n'),
+        writeFile(
+          path.join(root, 'package.json'),
+          JSON.stringify({
+            workspaces: ['packages/*'],
+            devDependencies,
+            optionalDependencies: false,
+          }),
+        ),
+      ]);
+      const [alpha, beta] = await Promise.all([
+        makePackage(root, 'alpha'),
+        makePackage(root, 'beta'),
+      ]);
+      await writeFile(
+        path.join(beta.dir, 'package.json'),
+        JSON.stringify({ name: 'beta', 'size-limit': [], devDependencies, dependencies: [] }),
+      );
+      const packageManager = preDetected ? await PackageManager.detect(root) : undefined;
+      const readPackageJson = vi.spyOn(PackageJson, 'readPackageJson');
+      const exec = vi.fn<Runner.ExecFn>().mockResolvedValue({ ...success, stdout: '[]' });
+
+      await Runner.measure([alpha, beta], { exec, packageManager });
+
+      expect(
+        exec.mock.calls.map(([command, args, options]) => [command, args, options?.cwd]),
+      ).toEqual([
+        ['yarn', ['run', '--top-level', '--binaries-only', 'size-limit', '--json'], alpha.dir],
+        ['yarn', ['exec', 'size-limit', '--json'], beta.dir],
+      ]);
+      if (preDetected) {
+        expect(readPackageJson.mock.calls.filter(([dir]) => dir === root)).toEqual([[root]]);
+      }
+    },
+  );
+
   it('uses the supplied package manager for every package', async () => {
     const root = await makeTempRepo();
     const packages = await Promise.all([
@@ -437,19 +482,19 @@ describe('hasRootBuildScript', () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'sla-runner-test-'));
     tempDirs.push(dir);
 
-    expect(await hasRootBuildScript(dir)).toBe(false);
+    expect(await PackageJson.hasRootBuildScript(dir)).toBe(false);
 
     await writeFile(
       path.join(dir, 'package.json'),
       JSON.stringify({ scripts: { test: 'vp test' } }),
     );
-    expect(await hasRootBuildScript(dir)).toBe(false);
+    expect(await PackageJson.hasRootBuildScript(dir)).toBe(false);
 
     await writeFile(
       path.join(dir, 'package.json'),
       JSON.stringify({ scripts: { build: 'pnpm -r build' } }),
     );
-    expect(await hasRootBuildScript(dir)).toBe(true);
+    expect(await PackageJson.hasRootBuildScript(dir)).toBe(true);
   });
 });
 

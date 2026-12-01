@@ -41,9 +41,14 @@ const PackageJsonWorkspacesSchema = v.union([
   ),
 ]);
 
+const DependenciesMapSchema = v.fallback(v.optional(v.record(v.string(), v.unknown())), undefined);
+
 export const PackageJsonSchema = v.object({
   name: v.fallback(v.optional(NonEmptyTrimmedStringSchema), undefined),
   'size-limit': v.optional(v.unknown()),
+  dependencies: DependenciesMapSchema,
+  devDependencies: DependenciesMapSchema,
+  optionalDependencies: DependenciesMapSchema,
   packageManager: v.fallback(v.optional(NonEmptyTrimmedStringSchema), undefined),
   devEngines: v.fallback(
     v.optional(

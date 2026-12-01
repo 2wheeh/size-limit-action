@@ -1,7 +1,12 @@
 import path from 'node:path';
 import { getExecOutput, type ExecOptions, type ExecOutput } from '@actions/exec';
 import { createSanitizedChildEnv } from '../internal/env.js';
-import { hasRootBuildScript } from '../internal/packageJson.js';
+import {
+  hasPackageDependency,
+  hasRootBuildScript,
+  readPackageJson,
+  type PackageJson,
+} from '../internal/packageJson.js';
 import { parseSizeLimitOutput } from '../internal/sizeLimit.js';
 import type { SizeLimitEntry } from '../schemas/index.js';
 import type { Logger } from './Logger.js';
@@ -123,13 +128,14 @@ async function measureOne(
   pkg: Workspace.Package,
   { extraArgs = [], packageManager, exec = getExecOutput, logger }: measure.Options,
   rootPmCache: Map<string, Promise<PackageManager.Detected>>,
+  getRootPkgJson: (rootDir: string) => Promise<PackageJson | undefined>,
 ): Promise<Measurement> {
   const run = async (): Promise<Measurement> => {
     logger?.info(`Measuring ${pkg.displayName} (${pkg.relativePath}, config: ${pkg.configFile})`);
+    const absPkgDir = path.resolve(pkg.dir);
+    const rootDir = resolveWorkspaceRoot(pkg);
     let pm = packageManager;
     if (!pm) {
-      const absPkgDir = path.resolve(pkg.dir);
-      const rootDir = resolveWorkspaceRoot(pkg);
       let rootDetection = rootPmCache.get(rootDir);
       if (!rootDetection) {
         rootDetection = PackageManager.detect(rootDir, { logger });
@@ -141,7 +147,20 @@ async function measureOne(
           ? rootPm
           : await PackageManager.detect(absPkgDir, { logger });
     }
-    const { command, args } = PackageManager.resolveSizeLimitCommand(pm, extraArgs);
+
+    let preferRootBinary = false;
+    if (absPkgDir !== rootDir && pm.name === 'yarn' && pm.yarnVariant === 'berry') {
+      const [childPkgJson, rootPkgJson] = await Promise.all([
+        readPackageJson(absPkgDir),
+        getRootPkgJson(rootDir),
+      ]);
+      preferRootBinary =
+        !hasPackageDependency(childPkgJson, 'size-limit') &&
+        hasPackageDependency(rootPkgJson, 'size-limit');
+    }
+    const { command, args } = PackageManager.resolveSizeLimitCommand(pm, extraArgs, {
+      preferRootBinary,
+    });
 
     let result: ExecOutput | undefined;
     try {
@@ -187,8 +206,17 @@ export async function measure(
 ): Promise<Measurement[]> {
   const results: Measurement[] = [];
   const rootPmCache = new Map<string, Promise<PackageManager.Detected>>();
+  const rootPkgJsonCache = new Map<string, Promise<PackageJson | undefined>>();
+  const getRootPkgJson = (rootDir: string): Promise<PackageJson | undefined> => {
+    let pkgJson = rootPkgJsonCache.get(rootDir);
+    if (!pkgJson) {
+      pkgJson = readPackageJson(rootDir);
+      rootPkgJsonCache.set(rootDir, pkgJson);
+    }
+    return pkgJson;
+  };
   for (const pkg of packages) {
-    results.push(await measureOne(pkg, options, rootPmCache));
+    results.push(await measureOne(pkg, options, rootPmCache, getRootPkgJson));
   }
   return results;
 }
