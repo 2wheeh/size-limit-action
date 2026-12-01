@@ -23,6 +23,10 @@ export default defineConfig({
     environment: 'node',
   },
   lint: {
+    options: {
+      typeAware: true,
+      typeCheck: true,
+    },
     ignorePatterns: ['dist/**'],
   },
   fmt: {

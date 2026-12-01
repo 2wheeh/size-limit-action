@@ -88,7 +88,7 @@ export function parseCliArgs(input: string): string[] {
   return args;
 }
 
-function tryExtractTrailingJson(stdout: string): unknown | undefined {
+function tryExtractTrailingJson(stdout: string): unknown {
   for (let i = stdout.length - 1; i >= 0; i -= 1) {
     const ch = stdout[i];
     if (ch !== '[' && ch !== '{') continue;
