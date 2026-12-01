@@ -1,5 +1,11 @@
 # size-limit-action
 
+## 0.1.2
+
+### Patch Changes
+
+- [#10](https://github.com/2wheeh/size-limit-action/pull/10) [`2cade82`](https://github.com/2wheeh/size-limit-action/commit/2cade8219f64341b0a50e839524ab76c568b1190) Thanks [@2wheeh](https://github.com/2wheeh)! - Replace the placeholder `SL` icon in `assets/icon.svg` and `README.md` with the official Size Limit logo.
+
 ## 0.1.1
 
 ### Patch Changes

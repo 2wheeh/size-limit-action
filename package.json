@@ -1,6 +1,6 @@
 {
   "name": "size-limit-action",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "description": "Zero-config GitHub Action to track bundle sizes across single repos and monorepos with size-limit",
   "license": "MIT",
