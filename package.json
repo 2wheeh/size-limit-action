@@ -17,7 +17,7 @@
     "fmt": "vp fmt",
     "changeset": "changeset",
     "version": "changeset version && vp pack",
-    "release": "node scripts/release.mjs"
+    "release": "action-publisher"
   },
   "dependencies": {
     "@actions/core": "^3.0.1",
@@ -31,6 +31,7 @@
     "@changesets/changelog-github": "^2.0.0",
     "@changesets/cli": "^3.1.0",
     "@types/node": "^24.0.0",
+    "action-publisher": "^0.2.0",
     "typescript": "^5.9.3",
     "vite-plus": "^1.8.0"
   },
