@@ -1,10 +1,20 @@
 import * as github from '@actions/github';
 import * as v from 'valibot';
-import { HttpErrorSchema, type CommentMode } from '../schemas/index.js';
 import type { Logger } from './Logger.js';
 import * as Markdown from './Markdown.js';
 
-export type Mode = CommentMode;
+export const ModeSchema = v.pipe(
+  v.string(),
+  v.trim(),
+  v.toLowerCase(),
+  v.picklist(['always', 'on-change', 'none']),
+);
+
+export type Mode = v.InferOutput<typeof ModeSchema>;
+
+const HttpErrorSchema = v.object({
+  status: v.number(),
+});
 
 export type Octokit = {
   paginate: <T>(

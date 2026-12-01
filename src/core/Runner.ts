@@ -7,8 +7,7 @@ import {
   readPackageJson,
   type PackageJson,
 } from '../internal/packageJson.js';
-import { parseSizeLimitOutput } from '../internal/sizeLimit.js';
-import type { SizeLimitEntry } from '../schemas/index.js';
+import { parseSizeLimitOutput, type SizeLimitEntry } from '../internal/sizeLimit.js';
 import type { Logger } from './Logger.js';
 import * as PackageManager from './PackageManager.js';
 import type * as Workspace from './Workspace.js';
@@ -58,10 +57,17 @@ async function runShell(
  * Evaluated independently for head and base worktrees.
  */
 export async function prepare(dir: string, options: prepare.Options): Promise<void> {
-  const { installScript, buildScript, packageManager, exec = getExecOutput, logger } = options;
+  const {
+    installScript,
+    buildScript,
+    packageManager,
+    plugins,
+    exec = getExecOutput,
+    logger,
+  } = options;
   let detectedPm = packageManager;
   const getPm = async (): Promise<PackageManager.Detected> => {
-    detectedPm ??= await PackageManager.detect(dir, { logger });
+    detectedPm ??= await PackageManager.detect(dir, { logger, plugins });
     return detectedPm;
   };
 
@@ -69,7 +75,7 @@ export async function prepare(dir: string, options: prepare.Options): Promise<vo
   if (install.toLowerCase() !== 'false') {
     const cmd =
       install === '' || install === 'auto'
-        ? PackageManager.resolveInstallCommand(await getPm())
+        ? PackageManager.resolveInstallCommand(await getPm(), { plugins })
         : install;
     const runInstall = () => runShell(cmd, dir, exec, logger);
     if (logger?.group) {
@@ -84,7 +90,7 @@ export async function prepare(dir: string, options: prepare.Options): Promise<vo
     let cmd: string | undefined;
     if (build === '' || build === 'auto') {
       if (await hasRootBuildScript(dir)) {
-        cmd = PackageManager.resolveBuildCommand(await getPm());
+        cmd = PackageManager.resolveBuildCommand(await getPm(), { plugins });
       } else {
         logger?.info(`No root "build" script found in ${dir}/package.json; skipping build.`);
       }
@@ -105,7 +111,7 @@ export async function prepare(dir: string, options: prepare.Options): Promise<vo
 }
 
 export declare namespace prepare {
-  type Options = {
+  type Options = PackageManager.PluginOptions & {
     installScript: string;
     buildScript: string;
     packageManager?: PackageManager.Detected;
@@ -126,7 +132,7 @@ function resolveWorkspaceRoot(pkg: Workspace.Package): string {
 
 async function measureOne(
   pkg: Workspace.Package,
-  { extraArgs = [], packageManager, exec = getExecOutput, logger }: measure.Options,
+  { extraArgs = [], packageManager, plugins, exec = getExecOutput, logger }: measure.Options,
   rootPmCache: Map<string, Promise<PackageManager.Detected>>,
   getRootPkgJson: (rootDir: string) => Promise<PackageJson | undefined>,
 ): Promise<Measurement> {
@@ -138,27 +144,25 @@ async function measureOne(
     if (!pm) {
       let rootDetection = rootPmCache.get(rootDir);
       if (!rootDetection) {
-        rootDetection = PackageManager.detect(rootDir, { logger });
+        rootDetection = PackageManager.detect(rootDir, { logger, plugins });
         rootPmCache.set(rootDir, rootDetection);
       }
       const rootPm = await rootDetection;
       pm =
         rootDir === absPkgDir || rootPm.source !== 'default'
           ? rootPm
-          : await PackageManager.detect(absPkgDir, { logger });
+          : await PackageManager.detect(absPkgDir, { logger, plugins });
     }
 
     let preferRootBinary = false;
-    if (absPkgDir !== rootDir && pm.name === 'yarn' && pm.yarnVariant === 'berry') {
-      const [childPkgJson, rootPkgJson] = await Promise.all([
-        readPackageJson(absPkgDir),
-        getRootPkgJson(rootDir),
-      ]);
+    if (absPkgDir !== rootDir) {
+      const childPkgJson = await readPackageJson(absPkgDir);
       preferRootBinary =
         !hasPackageDependency(childPkgJson, 'size-limit') &&
-        hasPackageDependency(rootPkgJson, 'size-limit');
+        hasPackageDependency(await getRootPkgJson(rootDir), 'size-limit');
     }
     const { command, args } = PackageManager.resolveSizeLimitCommand(pm, extraArgs, {
+      plugins,
       preferRootBinary,
     });
 
@@ -208,13 +212,14 @@ export async function measure(
   const rootPmCache = new Map<string, Promise<PackageManager.Detected>>();
   const rootPkgJsonCache = new Map<string, Promise<PackageJson | undefined>>();
   const getRootPkgJson = (rootDir: string): Promise<PackageJson | undefined> => {
-    let pkgJson = rootPkgJsonCache.get(rootDir);
-    if (!pkgJson) {
-      pkgJson = readPackageJson(rootDir);
-      rootPkgJsonCache.set(rootDir, pkgJson);
+    let rootPkgJson = rootPkgJsonCache.get(rootDir);
+    if (!rootPkgJson) {
+      rootPkgJson = readPackageJson(rootDir);
+      rootPkgJsonCache.set(rootDir, rootPkgJson);
     }
-    return pkgJson;
+    return rootPkgJson;
   };
+
   for (const pkg of packages) {
     results.push(await measureOne(pkg, options, rootPmCache, getRootPkgJson));
   }
@@ -222,7 +227,7 @@ export async function measure(
 }
 
 export declare namespace measure {
-  type Options = {
+  type Options = PackageManager.PluginOptions & {
     extraArgs?: string[];
     packageManager?: PackageManager.Detected;
     exec?: ExecFn;

@@ -302,7 +302,10 @@ describe('Runner.measure', () => {
     ).toEqual(
       packages.map(({ dir }) => [entry.name, [...entry.execPrefix, 'size-limit', '--json'], dir]),
     );
-    expect(detect).toHaveBeenCalledExactlyOnceWith(root, { logger: undefined });
+    expect(detect).toHaveBeenCalledExactlyOnceWith(root, {
+      logger: undefined,
+      plugins: undefined,
+    });
   });
 
   it.each([
