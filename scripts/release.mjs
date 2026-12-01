@@ -22,6 +22,23 @@ function compareSemver(a, b) {
   return 0;
 }
 
+function listRemoteSemverTags(majorTag) {
+  const output = run('git', [
+    'ls-remote',
+    '--tags',
+    '--refs',
+    'origin',
+    `refs/tags/${majorTag}.*.*`,
+  ]);
+  if (output.length === 0) return [];
+  return output
+    .split(/\r?\n/)
+    .map((line) => line.split(/\s+/)[1])
+    .filter((ref) => typeof ref === 'string' && ref.startsWith('refs/tags/'))
+    .map((ref) => ref.replace('refs/tags/', ''))
+    .filter((tagName) => parseSemver(tagName) !== null);
+}
+
 function extractChangelogNotes(version) {
   if (!existsSync('CHANGELOG.md')) return null;
   const lines = readFileSync('CHANGELOG.md', 'utf8').split(/\r?\n/);
@@ -59,10 +76,7 @@ console.log(`New tag: ${tag}`);
 const currentSemver = parseSemver(tag);
 if (currentSemver) {
   const majorTag = `v${currentSemver[0]}`;
-  const allMajorTags = run('git', ['tag', '-l', `${majorTag}.*.*`])
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => parseSemver(line) !== null);
+  const allMajorTags = listRemoteSemverTags(majorTag);
 
   allMajorTags.sort((a, b) => compareSemver(parseSemver(a), parseSemver(b)));
   const latestInMajor = allMajorTags.at(-1);
