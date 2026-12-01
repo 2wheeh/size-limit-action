@@ -21763,18 +21763,40 @@ async function getTopLevel(cwd) {
 	const res = await gitOutput(["rev-parse", "--show-toplevel"], cwd);
 	return path.resolve(res.stdout.trim());
 }
+async function listRemotes(repoRoot) {
+	const res = await gitOutput(["remote"], repoRoot, true);
+	if (res.exitCode !== 0) return [];
+	return res.stdout.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0);
+}
+function resolveFetchTarget(baseRef, remotes) {
+	const normalized = baseRef.startsWith("refs/remotes/") ? baseRef.slice(13) : baseRef;
+	const slash = normalized.indexOf("/");
+	if (slash > 0) {
+		const candidateRemote = normalized.slice(0, slash);
+		const branch = normalized.slice(slash + 1);
+		if (remotes.includes(candidateRemote) && branch.length > 0) return {
+			remote: candidateRemote,
+			refspec: `${branch}:refs/remotes/${candidateRemote}/${branch}`
+		};
+	}
+	return {
+		remote: "origin",
+		refspec: baseRef
+	};
+}
 async function ensureCommitAvailable(baseRef, repoRoot, logger) {
 	const existing = await revParseCommit(baseRef, repoRoot);
 	if (existing) return existing;
-	logger?.info(`Fetching base ref "${baseRef}" from origin (shallow)...`);
+	const { remote, refspec } = resolveFetchTarget(baseRef, await listRemotes(repoRoot));
+	logger?.info(`Fetching base ref "${baseRef}" from ${remote} (shallow)...`);
 	const fetchRes = await gitOutput([
 		"fetch",
 		"--no-tags",
 		"--depth=1",
-		"origin",
-		baseRef
+		remote,
+		refspec
 	], repoRoot, true);
-	if (fetchRes.exitCode !== 0) throw new Error(`Failed to fetch base ref "${baseRef}" from origin: ${fetchRes.stderr.trim() || fetchRes.stdout.trim()}`);
+	if (fetchRes.exitCode !== 0) throw new Error(`Failed to fetch base ref "${baseRef}" from ${remote}: ${fetchRes.stderr.trim() || fetchRes.stdout.trim()}`);
 	const resolved = await revParseCommit(baseRef, repoRoot) ?? await revParseCommit("FETCH_HEAD", repoRoot);
 	if (!resolved) throw new Error(`Unable to resolve commit SHA for base ref "${baseRef}" after fetch.`);
 	return resolved;

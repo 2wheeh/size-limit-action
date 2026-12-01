@@ -143,4 +143,43 @@ describe('Git.withBaseWorktree', () => {
 
     expect(existsOnBase).toBe(false);
   });
+
+  it('fetches origin/<branch> cleanly in a shallow single-branch clone', async () => {
+    const { dir: sourceDir, baseSha } = await createTempGitRepo();
+    // Create a feature branch in source repo while main stays at baseSha
+    await git(['checkout', '-b', 'feature'], sourceDir);
+    await git(['branch', '-f', 'main', baseSha], sourceDir);
+
+    const shallowParent = await mkdtemp(path.join(os.tmpdir(), 'sla-git-shallow-'));
+    tempDirs.push(shallowParent);
+    const cloneDir = path.join(shallowParent, 'clone');
+
+    // Shallow clone ONLY the feature branch so origin/main does not exist locally
+    await git(
+      [
+        'clone',
+        '--depth=1',
+        '--single-branch',
+        '--branch',
+        'feature',
+        `file://${sourceDir}`,
+        cloneDir,
+      ],
+      shallowParent,
+    );
+
+    const observed = await Git.withBaseWorktree(
+      path.join(cloneDir, 'workspace'),
+      'origin/main',
+      async (ctx) => ({
+        commitSha: ctx.commitSha,
+        content: await readFile(path.join(ctx.workingDir, 'data.txt'), 'utf8'),
+      }),
+    );
+
+    expect(observed).toEqual({
+      commitSha: baseSha,
+      content: 'base-version',
+    });
+  });
 });
