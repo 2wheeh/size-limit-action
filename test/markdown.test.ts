@@ -71,13 +71,14 @@ describe('Markdown.render', () => {
 
     expect(md).toContain('<!-- size-limit-action:id=default -->');
     expect(md).toContain('## 📦 Size Limit Report');
+    expect(md).toContain('| Entry | Size |');
     expect(md).toContain('### `@acme/core`');
-    expect(md).toContain('| `index` | 12.4 kB | +120 B (+0.98%) | 15 kB | ✅ |');
-    expect(md).toContain('| `actions` | 4.1 kB | -30 B (-0.73%) | 5 kB | ✅ |');
+    expect(md).toContain('| `index` | 12.4 kB (+0.98% 🔺) |');
+    expect(md).toContain('| `actions` | 4.1 kB (-0.73% 🔽) |');
     expect(md).toContain('### `@acme/ui` 🆕');
-    expect(md).toContain('| `index` | 3.2 kB | new | 4 kB | ✅ |');
+    expect(md).toContain('| `index` | 3.2 kB (new) |');
     expect(md).toContain('### `@acme/deprecated` 🗑️');
-    expect(md).toContain('| ~~`index`~~ | — | removed | — | — |');
+    expect(md).toContain('| ~~`index`~~ | removed |');
     expect(md).toContain('<summary>Unchanged packages (1): <code>@acme/utils</code></summary>');
   });
 
@@ -101,7 +102,7 @@ describe('Markdown.render', () => {
     const md = Markdown.render(report);
 
     expect(md).toContain('❌ 1 of 2 entries exceeded limit');
-    expect(md).toContain('| `index` | 6 kB | 0 B (0%) | 5 kB | ❌ |');
+    expect(md).toContain('| `index` | 6 kB (0%) ❌ |');
     expect(md).toContain('<summary>Unchanged packages (1): <code>@acme/ok</code></summary>');
   });
 
@@ -120,7 +121,7 @@ describe('Markdown.render', () => {
 
     expect(md).not.toContain('<details>');
     expect(md).toContain('### `my-lib`');
-    expect(md).toContain('| `index` | 1.25 MB | 0 B (0%) | 2 MB | ✅ |');
+    expect(md).toContain('| `index` | 1.25 MB (0%) |');
   });
 
   it('escapes pipe characters in entry names and renders time column when present', () => {
@@ -144,8 +145,8 @@ describe('Markdown.render', () => {
     const report = Diff.compare(head, undefined);
     const md = Markdown.render(report);
 
-    expect(md).toContain('| Entry | Size | Time | Limit | Status |');
-    expect(md).toContain('| `client \\| modern` | 10 kB | 500 ms | — | ✅ |');
+    expect(md).toContain('| Entry | Size | Time |');
+    expect(md).toContain('| `client \\| modern` | 10 kB | 500 ms |');
   });
 
   it('truncates gracefully when exceeding maxLength', () => {

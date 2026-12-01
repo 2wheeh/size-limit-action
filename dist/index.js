@@ -21446,20 +21446,20 @@ function formatCodeSpan(value) {
 function escapeHtml(value) {
 	return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
-function formatDiffCell(entry) {
-	if (entry.status === "added") return "new";
-	if (entry.status === "removed") return "removed";
-	if (entry.deltaBytes === void 0) return "—";
-	if (entry.deltaBytes === 0) return "0 B (0%)";
-	const bytesPart = formatSignedBytes(entry.deltaBytes);
-	if (entry.deltaPercent === null || entry.deltaPercent === void 0) return bytesPart;
-	return `${bytesPart} (${entry.deltaPercent > 0 ? "+" : ""}${entry.deltaPercent.toFixed(2)}%)`;
+function formatPercent(percent) {
+	return `${percent > 0 ? "+" : ""}${Number(percent.toFixed(2))}%`;
 }
-function formatStatusCell(entry) {
-	if (entry.status === "removed") return "—";
-	if (entry.passed === true) return "✅";
-	if (entry.passed === false) return "❌";
-	return "—";
+function formatSizeCell(entry, hasBase) {
+	if (entry.status === "removed") return "removed";
+	const sizeText = entry.headSize !== void 0 ? formatBytes(entry.headSize) : "—";
+	const failSuffix = entry.passed === false ? " ❌" : "";
+	if (!hasBase) return `${sizeText}${failSuffix}`;
+	if (entry.status === "added") return `${sizeText} (new)${failSuffix}`;
+	if (entry.deltaBytes === void 0) return `${sizeText}${failSuffix}`;
+	if (entry.deltaBytes === 0) return `${sizeText} (0%)${failSuffix}`;
+	const arrow = entry.deltaBytes > 0 ? "🔺" : "🔽";
+	if (entry.deltaPercent === null || entry.deltaPercent === void 0) return `${sizeText} (${formatSignedBytes(entry.deltaBytes)} ${arrow})${failSuffix}`;
+	return `${sizeText} (${formatPercent(entry.deltaPercent)} ${arrow})${failSuffix}`;
 }
 function formatTimeCell(entry) {
 	const total = entry.headRunning !== void 0 || entry.headLoading !== void 0 ? (entry.headRunning ?? 0) + (entry.headLoading ?? 0) : void 0;
@@ -21473,22 +21473,15 @@ function renderPackageSection(pkg, hasBase) {
 	const badge = pkg.status === "added" ? " 🆕" : pkg.status === "removed" ? " 🗑️" : "";
 	const showTime = hasAnyTimeMetric(pkg);
 	const headers = ["Entry", "Size"];
-	if (hasBase) headers.push("Diff");
 	if (showTime) headers.push("Time");
-	headers.push("Limit", "Status");
 	const lines = [
 		`### ${formatCodeSpan(pkg.displayName)}${badge}`,
 		`| ${headers.join(" | ")} |`,
 		`| ${headers.map(() => "---").join(" | ")} |`
 	];
 	for (const entry of pkg.entries) {
-		const entryName = entry.status === "removed" ? `~~${formatCodeSpan(entry.name)}~~` : formatCodeSpan(entry.name);
-		const sizeText = entry.headSize !== void 0 ? formatBytes(entry.headSize) : "—";
-		const limitText = entry.sizeLimit !== void 0 ? formatBytes(entry.sizeLimit) : "—";
-		const row = [entryName, sizeText];
-		if (hasBase) row.push(formatDiffCell(entry));
+		const row = [entry.status === "removed" ? `~~${formatCodeSpan(entry.name)}~~` : formatCodeSpan(entry.name), formatSizeCell(entry, hasBase)];
 		if (showTime) row.push(formatTimeCell(entry));
-		row.push(limitText, formatStatusCell(entry));
 		lines.push(`| ${row.join(" | ")} |`);
 	}
 	return lines.join("\n");
