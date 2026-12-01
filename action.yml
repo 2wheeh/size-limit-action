@@ -11,18 +11,24 @@ inputs:
     default: ${{ github.token }}
   packages:
     description: >-
-      "auto" to discover packages from pnpm-workspace.yaml (with root fallback),
+      "auto" to discover packages from pnpm-workspace.yaml, package.json#workspaces, or lerna.json (with root fallback),
       or newline-separated glob patterns (supports !negation, "." for root package)
+    required: false
+    default: 'auto'
+  package-manager:
+    description: >-
+      Package manager to use: "auto", "pnpm", "npm", "yarn", or "bun"
+      ("auto" detects from package.json#packageManager, devEngines, and lockfiles)
     required: false
     default: 'auto'
   install-script:
     description: >-
-      Dependency install command ("auto" runs "pnpm install --frozen-lockfile", "false" skips)
+      Dependency install command ("auto" runs frozen-lockfile install when a lockfile exists or non-frozen install otherwise, "false" skips)
     required: false
     default: 'auto'
   build-script:
     description: >-
-      Build command ("auto" runs "pnpm run build" if root package.json has a build script, "false" skips)
+      Build command ("auto" runs "<pm> run build" if root package.json has a build script, "false" skips)
     required: false
     default: 'auto'
   skip-head-setup:

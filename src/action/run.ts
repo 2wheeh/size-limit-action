@@ -3,7 +3,16 @@ import path from 'node:path';
 import * as core from '@actions/core';
 import * as github from '@actions/github';
 import * as v from 'valibot';
-import { Comment, Diff, Git, Markdown, Runner, Workspace, type Logger } from '../core/index.js';
+import {
+  Comment,
+  Diff,
+  Git,
+  Markdown,
+  PackageManager,
+  Runner,
+  Workspace,
+  type Logger,
+} from '../core/index.js';
 import { parseCliArgs } from '../internal/sizeLimit.js';
 import { GitHubEventPayloadSchema } from '../schemas/index.js';
 import { readInputs } from './inputs.js';
@@ -24,18 +33,28 @@ export async function run(): Promise<void> {
   const extraArgs = parseCliArgs(inputs.sizeLimitArgs);
 
   // 1. Prepare and measure HEAD
+  const headPm = await PackageManager.detect(workingDir, {
+    packageManager: inputs.packageManager,
+    logger,
+  });
+  logger.info(
+    `Using package manager on HEAD: ${PackageManager.format(headPm)} (source: ${headPm.source})`,
+  );
+
   if (inputs.skipHeadSetup) {
     logger.info('Skipping install/build on HEAD (skip-head-setup: true).');
   } else {
     await Runner.prepare(workingDir, {
       installScript: inputs.installScript,
       buildScript: inputs.buildScript,
+      packageManager: headPm,
       logger,
     });
   }
 
   const headPackages = await Workspace.discover(workingDir, {
     packages: inputs.packages,
+    preferredPackageManager: headPm.name,
     logger,
   });
   logger.info(
@@ -43,7 +62,11 @@ export async function run(): Promise<void> {
       headPackages.map((p) => p.displayName).join(', ') || '(none)'
     }`,
   );
-  const headMeasurements = await Runner.measure(headPackages, { extraArgs, logger });
+  const headMeasurements = await Runner.measure(headPackages, {
+    extraArgs,
+    packageManager: headPm,
+    logger,
+  });
 
   // 2. Resolve and measure BASE in an isolated git worktree
   const parsedPayload = v.safeParse(GitHubEventPayloadSchema, github.context.payload);
@@ -78,14 +101,24 @@ export async function run(): Promise<void> {
           return;
         }
 
+        const basePm = await PackageManager.detect(ctx.workingDir, {
+          packageManager: inputs.packageManager,
+          logger,
+        });
+        logger.info(
+          `Using package manager on BASE (${ctx.commitSha.slice(0, 12)}): ${PackageManager.format(basePm)} (source: ${basePm.source})`,
+        );
+
         await Runner.prepare(ctx.workingDir, {
           installScript: inputs.installScript,
           buildScript: inputs.buildScript,
+          packageManager: basePm,
           logger,
         });
 
         const basePackages = await Workspace.discover(ctx.workingDir, {
           packages: inputs.packages,
+          preferredPackageManager: basePm.name,
           logger,
         });
         logger.info(
@@ -93,7 +126,11 @@ export async function run(): Promise<void> {
             basePackages.map((p) => p.displayName).join(', ') || '(none)'
           }`,
         );
-        baseMeasurements = await Runner.measure(basePackages, { extraArgs, logger });
+        baseMeasurements = await Runner.measure(basePackages, {
+          extraArgs,
+          packageManager: basePm,
+          logger,
+        });
       },
       { logger },
     );

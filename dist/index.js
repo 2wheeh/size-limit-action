@@ -21481,6 +21481,13 @@ const PackageManagerNameSchema = /* @__PURE__ */ picklist([
 	"yarn",
 	"bun"
 ]);
+const PackageManagerInputSchema = /* @__PURE__ */ picklist([
+	"auto",
+	"pnpm",
+	"npm",
+	"yarn",
+	"bun"
+]);
 const DevEngineEntrySchema = /* @__PURE__ */ object({
 	name: NonEmptyTrimmedStringSchema,
 	version: /* @__PURE__ */ fallback(/* @__PURE__ */ optional(NonEmptyTrimmedStringSchema), void 0)
@@ -22168,6 +22175,9 @@ async function detect(dir, options = {}) {
 		source,
 		hasLockfile
 	};
+}
+function format(pm) {
+	return pm.name === "yarn" ? `yarn (${pm.yarnVariant ?? "classic"})` : pm.name;
 }
 function resolveInstallCommand(pm) {
 	if (!pm.hasLockfile) {
@@ -31896,6 +31906,12 @@ async function discover(rootDir, options = {}) {
 	return discovered;
 }
 // src/action/inputs.ts
+function parsePackageManager(raw) {
+	const normalized = raw.trim().toLowerCase() || "auto";
+	const result = /* @__PURE__ */ safeParse(PackageManagerInputSchema, normalized);
+	if (!result.success) throw new Error(`Invalid package-manager "${raw}". Expected one of: "auto", "pnpm", "npm", "yarn", "bun".`);
+	return result.output;
+}
 function parseCommentMode(raw) {
 	const result = /* @__PURE__ */ safeParse(CommentModeSchema, raw);
 	if (!result.success) throw new Error(`Invalid comment-mode "${raw}". Expected one of: "always", "on-change", "none".`);
@@ -31909,6 +31925,7 @@ function readInputs() {
 	const inputs = {
 		githubToken: getInput("github-token"),
 		packages: getInput("packages") || "auto",
+		packageManager: parsePackageManager(getInput("package-manager")),
 		installScript: getInput("install-script") || "auto",
 		buildScript: getInput("build-script") || "auto",
 		skipHeadSetup: getBooleanInputOrDefault("skip-head-setup", false),
@@ -31936,19 +31953,27 @@ async function run() {
 	const inputs = readInputs();
 	const workingDir = path.resolve(inputs.workingDirectory);
 	const extraArgs = parseCliArgs(inputs.sizeLimitArgs);
+	const headPm = await detect(workingDir, {
+		packageManager: inputs.packageManager,
+		logger
+	});
+	logger.info(`Using package manager on HEAD: ${format(headPm)} (source: ${headPm.source})`);
 	if (inputs.skipHeadSetup) logger.info("Skipping install/build on HEAD (skip-head-setup: true).");
 	else await prepare(workingDir, {
 		installScript: inputs.installScript,
 		buildScript: inputs.buildScript,
+		packageManager: headPm,
 		logger
 	});
 	const headPackages = await discover(workingDir, {
 		packages: inputs.packages,
+		preferredPackageManager: headPm.name,
 		logger
 	});
 	logger.info(`Discovered ${headPackages.length} package(s) with size-limit config on HEAD: ${headPackages.map((p) => p.displayName).join(", ") || "(none)"}`);
 	const headMeasurements = await measure(headPackages, {
 		extraArgs,
+		packageManager: headPm,
 		logger
 	});
 	const parsedPayload = /* @__PURE__ */ safeParse(GitHubEventPayloadSchema, context.payload);
@@ -31970,18 +31995,26 @@ async function run() {
 			baseMeasurements = [];
 			return;
 		}
+		const basePm = await detect(ctx.workingDir, {
+			packageManager: inputs.packageManager,
+			logger
+		});
+		logger.info(`Using package manager on BASE (${ctx.commitSha.slice(0, 12)}): ${format(basePm)} (source: ${basePm.source})`);
 		await prepare(ctx.workingDir, {
 			installScript: inputs.installScript,
 			buildScript: inputs.buildScript,
+			packageManager: basePm,
 			logger
 		});
 		const basePackages = await discover(ctx.workingDir, {
 			packages: inputs.packages,
+			preferredPackageManager: basePm.name,
 			logger
 		});
 		logger.info(`Discovered ${basePackages.length} package(s) with size-limit config on BASE (${ctx.commitSha.slice(0, 12)}): ${basePackages.map((p) => p.displayName).join(", ") || "(none)"}`);
 		baseMeasurements = await measure(basePackages, {
 			extraArgs,
+			packageManager: basePm,
 			logger
 		});
 	}, { logger });
