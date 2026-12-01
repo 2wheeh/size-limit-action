@@ -1,7 +1,9 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
+import { Runner } from '../src/core/index.js';
+import { createSanitizedChildEnv, scrubTokenInputEnv } from '../src/internal/env.js';
 import { hasRootBuildScript } from '../src/internal/packageJson.js';
 import { parseCliArgs, parseSizeLimitOutput } from '../src/internal/sizeLimit.js';
 
@@ -121,5 +123,50 @@ describe('hasRootBuildScript', () => {
       JSON.stringify({ scripts: { build: 'pnpm -r build' } }),
     );
     expect(await hasRootBuildScript(dir)).toBe(true);
+  });
+});
+
+describe('child process token isolation', () => {
+  it('strips INPUT_GITHUB-TOKEN from sanitized child env and process env scrubbing', () => {
+    const rawEnv: NodeJS.ProcessEnv = {
+      PATH: '/usr/bin',
+      'INPUT_GITHUB-TOKEN': 'ghp_secret_pat',
+      INPUT_GITHUB_TOKEN: 'ghp_secret_pat_2',
+      'INPUT_COMMENT-ID': 'default',
+    };
+
+    const childEnv = createSanitizedChildEnv(rawEnv);
+    expect(childEnv['INPUT_GITHUB-TOKEN']).toBeUndefined();
+    expect(childEnv.INPUT_GITHUB_TOKEN).toBeUndefined();
+    expect(childEnv.PATH).toBe('/usr/bin');
+    expect(childEnv['INPUT_COMMENT-ID']).toBe('default');
+
+    scrubTokenInputEnv(rawEnv);
+    expect(rawEnv['INPUT_GITHUB-TOKEN']).toBeUndefined();
+    expect(rawEnv.INPUT_GITHUB_TOKEN).toBeUndefined();
+    expect(rawEnv['INPUT_COMMENT-ID']).toBe('default');
+  });
+
+  it('does not leak INPUT_GITHUB-TOKEN to shell scripts executed by Runner.prepare', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'sla-env-test-'));
+    tempDirs.push(dir);
+    const outFile = path.join(dir, 'leaked.txt');
+
+    const prevToken = process.env['INPUT_GITHUB-TOKEN'];
+    process.env['INPUT_GITHUB-TOKEN'] = 'ghp_should_not_leak';
+    try {
+      await Runner.prepare(dir, {
+        installScript: `node -e "require('node:fs').writeFileSync('leaked.txt', process.env['INPUT_GITHUB-TOKEN'] ?? 'REDACTED')"`,
+        buildScript: 'false',
+      });
+    } finally {
+      if (prevToken === undefined) {
+        delete process.env['INPUT_GITHUB-TOKEN'];
+      } else {
+        process.env['INPUT_GITHUB-TOKEN'] = prevToken;
+      }
+    }
+
+    expect(await readFile(outFile, 'utf8')).toBe('REDACTED');
   });
 });

@@ -21867,6 +21867,28 @@ async function withBaseWorktree(workingDirectory, baseRef, fn, options = {}) {
 		});
 	}
 }
+// src/internal/env.ts
+const SECRET_INPUT_ENV_PATTERN = /^INPUT_GITHUB[-_]TOKEN$/i;
+/**
+* Returns a copy of `sourceEnv` stripped of GitHub Action token input variables
+* so untrusted install/build/size-limit child processes cannot read comment tokens.
+*/
+function createSanitizedChildEnv(sourceEnv = process.env) {
+	const sanitized = {};
+	for (const [key, value] of Object.entries(sourceEnv)) {
+		if (value === void 0) continue;
+		if (SECRET_INPUT_ENV_PATTERN.test(key)) continue;
+		sanitized[key] = value;
+	}
+	return sanitized;
+}
+/**
+* Removes GitHub Action token input variables from the current process environment
+* after `readInputs()` has captured them in memory.
+*/
+function scrubTokenInputEnv(targetEnv = process.env) {
+	for (const key of Object.keys(targetEnv)) if (SECRET_INPUT_ENV_PATTERN.test(key)) delete targetEnv[key];
+}
 // src/internal/packageJson.ts
 async function readPackageJson(dir) {
 	const pkgJsonPath = path.join(dir, "package.json");
@@ -21995,6 +22017,7 @@ async function runShell(command, cwd, logger) {
 		command
 	] : ["-c", command], {
 		cwd,
+		env: createSanitizedChildEnv(),
 		ignoreReturnCode: true
 	});
 	if (result.exitCode !== 0) {
@@ -22042,6 +22065,7 @@ async function measureOne(pkg, extraArgs, logger) {
 		logger?.info(`Measuring ${pkg.displayName} (${pkg.relativePath}, config: ${pkg.configFile})`);
 		const result = await getExecOutput("pnpm", cmdArgs, {
 			cwd: pkg.dir,
+			env: createSanitizedChildEnv(),
 			silent: true,
 			ignoreReturnCode: true
 		});
@@ -31484,7 +31508,7 @@ function getBooleanInputOrDefault(name, defaultValue) {
 	return getBooleanInput(name);
 }
 function readInputs() {
-	return {
+	const inputs = {
 		githubToken: getInput("github-token"),
 		packages: getInput("packages") || "auto",
 		installScript: getInput("install-script") || "auto",
@@ -31497,6 +31521,8 @@ function readInputs() {
 		failOnLimit: getBooleanInputOrDefault("fail-on-limit", true),
 		workingDirectory: getInput("working-directory") || "."
 	};
+	scrubTokenInputEnv();
+	return inputs;
 }
 // src/action/run.ts
 function createCoreLogger() {

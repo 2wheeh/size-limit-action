@@ -1,6 +1,7 @@
 import * as core from '@actions/core';
 import * as v from 'valibot';
 import type { Comment } from '../core/index.js';
+import { scrubTokenInputEnv } from '../internal/env.js';
 import { CommentModeSchema } from '../schemas/index.js';
 
 export type Inputs = {
@@ -36,7 +37,7 @@ function getBooleanInputOrDefault(name: string, defaultValue: boolean): boolean 
 }
 
 export function readInputs(): Inputs {
-  return {
+  const inputs: Inputs = {
     githubToken: core.getInput('github-token'),
     packages: core.getInput('packages') || 'auto',
     installScript: core.getInput('install-script') || 'auto',
@@ -49,4 +50,7 @@ export function readInputs(): Inputs {
     failOnLimit: getBooleanInputOrDefault('fail-on-limit', true),
     workingDirectory: core.getInput('working-directory') || '.',
   };
+
+  scrubTokenInputEnv();
+  return inputs;
 }

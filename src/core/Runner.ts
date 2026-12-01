@@ -1,4 +1,5 @@
 import { getExecOutput } from '@actions/exec';
+import { createSanitizedChildEnv } from '../internal/env.js';
 import { hasRootBuildScript } from '../internal/packageJson.js';
 import { parseSizeLimitOutput } from '../internal/sizeLimit.js';
 import type { SizeLimitEntry } from '../schemas/index.js';
@@ -22,6 +23,7 @@ async function runShell(command: string, cwd: string, logger?: Logger): Promise<
 
   const result = await getExecOutput(shell, shellArgs, {
     cwd,
+    env: createSanitizedChildEnv(),
     ignoreReturnCode: true,
   });
 
@@ -97,6 +99,7 @@ async function measureOne(
 
     const result = await getExecOutput('pnpm', cmdArgs, {
       cwd: pkg.dir,
+      env: createSanitizedChildEnv(),
       silent: true,
       ignoreReturnCode: true,
     });
