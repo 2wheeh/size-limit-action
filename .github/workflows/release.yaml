@@ -31,8 +31,8 @@ jobs:
       - name: Create Version Packages PR or tag release
         uses: changesets/action@v1
         with:
-          version: pnpm run version
-          publish: pnpm release
+          version: vp run --no-cache version
+          publish: vp run --no-cache release
           commit: 'chore(release): version packages'
           title: 'chore(release): version packages'
         env:
