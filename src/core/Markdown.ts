@@ -66,38 +66,42 @@ function escapeHtml(value: string): string {
   return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 }
 
-function formatDiffCell(entry: Diff.Entry): string {
-  if (entry.status === 'added') {
-    return 'new';
-  }
+function formatPercent(percent: number): string {
+  const sign = percent > 0 ? '+' : '';
+  const rounded = Number(percent.toFixed(2));
+  return `${sign}${rounded}%`;
+}
+
+function formatSizeCell(entry: Diff.Entry, hasBase: boolean): string {
   if (entry.status === 'removed') {
     return 'removed';
   }
-  if (entry.deltaBytes === undefined) {
-    return '—';
-  }
-  if (entry.deltaBytes === 0) {
-    return '0 B (0%)';
-  }
-  const bytesPart = formatSignedBytes(entry.deltaBytes);
-  if (entry.deltaPercent === null || entry.deltaPercent === undefined) {
-    return bytesPart;
-  }
-  const sign = entry.deltaPercent > 0 ? '+' : '';
-  return `${bytesPart} (${sign}${entry.deltaPercent.toFixed(2)}%)`;
-}
 
-function formatStatusCell(entry: Diff.Entry): string {
-  if (entry.status === 'removed') {
-    return '—';
+  const sizeText = entry.headSize !== undefined ? formatBytes(entry.headSize) : '—';
+  const failSuffix = entry.passed === false ? ' ❌' : '';
+
+  if (!hasBase) {
+    return `${sizeText}${failSuffix}`;
   }
-  if (entry.passed === true) {
-    return '✅';
+
+  if (entry.status === 'added') {
+    return `${sizeText} (new)${failSuffix}`;
   }
-  if (entry.passed === false) {
-    return '❌';
+
+  if (entry.deltaBytes === undefined) {
+    return `${sizeText}${failSuffix}`;
   }
-  return '—';
+
+  if (entry.deltaBytes === 0) {
+    return `${sizeText} (0%)${failSuffix}`;
+  }
+
+  const arrow = entry.deltaBytes > 0 ? '🔺' : '🔽';
+  if (entry.deltaPercent === null || entry.deltaPercent === undefined) {
+    return `${sizeText} (${formatSignedBytes(entry.deltaBytes)} ${arrow})${failSuffix}`;
+  }
+
+  return `${sizeText} (${formatPercent(entry.deltaPercent)} ${arrow})${failSuffix}`;
 }
 
 function formatTimeCell(entry: Diff.Entry): string {
@@ -126,9 +130,7 @@ function renderPackageSection(pkg: Diff.Package, hasBase: boolean): string {
   const showTime = hasAnyTimeMetric(pkg);
 
   const headers = ['Entry', 'Size'];
-  if (hasBase) headers.push('Diff');
   if (showTime) headers.push('Time');
-  headers.push('Limit', 'Status');
 
   const lines: string[] = [
     `### ${formatCodeSpan(pkg.displayName)}${badge}`,
@@ -139,13 +141,9 @@ function renderPackageSection(pkg: Diff.Package, hasBase: boolean): string {
   for (const entry of pkg.entries) {
     const entryName =
       entry.status === 'removed' ? `~~${formatCodeSpan(entry.name)}~~` : formatCodeSpan(entry.name);
-    const sizeText = entry.headSize !== undefined ? formatBytes(entry.headSize) : '—';
-    const limitText = entry.sizeLimit !== undefined ? formatBytes(entry.sizeLimit) : '—';
 
-    const row = [entryName, sizeText];
-    if (hasBase) row.push(formatDiffCell(entry));
+    const row = [entryName, formatSizeCell(entry, hasBase)];
     if (showTime) row.push(formatTimeCell(entry));
-    row.push(limitText, formatStatusCell(entry));
 
     lines.push(`| ${row.join(' | ')} |`);
   }
