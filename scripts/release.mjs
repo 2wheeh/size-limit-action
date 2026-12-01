@@ -40,6 +40,30 @@ function listRemoteSemverTags(majorTag) {
     .filter((tagName) => parseSemver(tagName) !== null);
 }
 
+function getRemoteTagCommitSha(tagName) {
+  const output = run('git', [
+    'ls-remote',
+    '--tags',
+    'origin',
+    `refs/tags/${tagName}`,
+    `refs/tags/${tagName}^{}`,
+  ]);
+  if (output.length === 0) return null;
+  const lines = output.split(/\r?\n/).map((line) => line.trim().split(/\s+/));
+  const peeled = lines.find(([, ref]) => ref === `refs/tags/${tagName}^{}`);
+  const direct = lines.find(([, ref]) => ref === `refs/tags/${tagName}`);
+  return peeled?.[0] ?? direct?.[0] ?? null;
+}
+
+function hasGitHubRelease(tagName) {
+  try {
+    run('gh', ['release', 'view', tagName]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function extractChangelogNotes(version) {
   if (!existsSync('CHANGELOG.md')) return null;
   const lines = readFileSync('CHANGELOG.md', 'utf8').split(/\r?\n/);
@@ -63,17 +87,17 @@ if (typeof version !== 'string' || version.length === 0) {
 }
 
 const tag = `v${version}`;
-const existingRemoteTag = run('git', ['ls-remote', '--tags', 'origin', `refs/tags/${tag}`]);
-if (existingRemoteTag.length > 0) {
-  console.log(`Tag ${tag} already exists on origin; skipping release.`);
-  process.exit(0);
+let tagCommitSha = getRemoteTagCommitSha(tag);
+if (tagCommitSha) {
+  console.log(`Tag ${tag} already exists on origin; skipping tag creation.`);
+} else {
+  run('git', ['tag', '-a', tag, '-m', tag]);
+  run('git', ['push', 'origin', `refs/tags/${tag}`]);
+  tagCommitSha = run('git', ['rev-parse', 'HEAD']);
+  console.log(`New tag: ${tag}`);
 }
 
-run('git', ['tag', '-a', tag, '-m', tag]);
-run('git', ['push', 'origin', `refs/tags/${tag}`]);
-console.log(`New tag: ${tag}`);
-
-// Update floating major tag (e.g. v0, v1) only for the latest stable semver release in that major.
+// Reconcile floating major tag (e.g. v0, v1) for the latest stable semver release in that major.
 const currentSemver = parseSemver(tag);
 if (currentSemver) {
   const majorTag = `v${currentSemver[0]}`;
@@ -83,9 +107,15 @@ if (currentSemver) {
   const latestInMajor = allMajorTags.at(-1);
 
   if (latestInMajor === tag) {
-    run('git', ['tag', '-f', majorTag, tag]);
-    run('git', ['push', 'origin', `refs/tags/${majorTag}`, '--force']);
-    console.log(`Updated floating major tag ${majorTag} -> ${tag}`);
+    const currentMajorSha = getRemoteTagCommitSha(majorTag);
+    if (currentMajorSha === tagCommitSha) {
+      console.log(`Floating major tag ${majorTag} already points to ${tag}.`);
+    } else {
+      run('git', ['fetch', '--no-tags', 'origin', `refs/tags/${tag}:refs/tags/${tag}`, '--force']);
+      run('git', ['tag', '-f', majorTag, `${tag}^{}`]);
+      run('git', ['push', 'origin', `refs/tags/${majorTag}`, '--force']);
+      console.log(`Updated floating major tag ${majorTag} -> ${tag}`);
+    }
   } else {
     console.log(`Skipping ${majorTag} update: ${latestInMajor} is newer than ${tag}.`);
   }
@@ -93,17 +123,21 @@ if (currentSemver) {
   console.log(`Skipping floating major tag update for prerelease tag ${tag}.`);
 }
 
-// Create GitHub Release when running with gh CLI and GH_TOKEN.
+// Reconcile GitHub Release when running with gh CLI and GH_TOKEN.
 if (process.env.GH_TOKEN || process.env.GITHUB_TOKEN) {
-  const notes = extractChangelogNotes(version);
-  const args = ['release', 'create', tag, '--title', tag];
-  if (notes) {
-    args.push('--notes', notes);
+  if (hasGitHubRelease(tag)) {
+    console.log(`GitHub Release ${tag} already exists; skipping release creation.`);
   } else {
-    args.push('--generate-notes');
+    const notes = extractChangelogNotes(version);
+    const args = ['release', 'create', tag, '--title', tag];
+    if (notes) {
+      args.push('--notes', notes);
+    } else {
+      args.push('--generate-notes');
+    }
+    if (!currentSemver) {
+      args.push('--prerelease');
+    }
+    run('gh', args, { stdio: 'inherit' });
   }
-  if (!currentSemver) {
-    args.push('--prerelease');
-  }
-  run('gh', args, { stdio: 'inherit' });
 }
