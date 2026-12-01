@@ -401,4 +401,53 @@ describe('Action.run', () => {
     ]);
     expect(core.setFailed).not.toHaveBeenCalled();
   });
+
+  it('preserves Yarn Berry manifest version under package-manager override and resolves root size-limit binary', async () => {
+    const repo = await createRepo();
+    await writeFile(
+      path.join(repo, 'package.json'),
+      JSON.stringify({
+        private: true,
+        packageManager: 'yarn@4.5.0',
+        workspaces: ['packages/*'],
+        devDependencies: { 'size-limit': '^11.0.0' },
+      }),
+    );
+    await writePackage(repo, 'alpha', 100);
+    await mkdir(path.join(repo, 'packages/beta'), { recursive: true });
+    await writeFile(
+      path.join(repo, 'packages/beta/package.json'),
+      JSON.stringify({
+        name: 'beta',
+        version: '1.0.200',
+        devDependencies: { 'size-limit': '^11.0.0' },
+        'size-limit': [{ name: 'bundle', path: 'dist/index.js', limit: 250 }],
+      }),
+    );
+    const baseSha = await commit(repo, 'Yarn Berry root without lockfile');
+
+    await writePackage(repo, 'alpha', 110);
+    await commit(repo, 'Bump alpha bundle');
+    vi.stubEnv(packageManagerInput, 'yarn');
+
+    const { invocations } = await runAction(repo, baseSha);
+
+    expect(invocations).toEqual([
+      { bin: 'yarn', args: ['install', '--no-immutable'], cwd: 'head' },
+      {
+        bin: 'yarn',
+        args: ['run', '--top-level', '--binaries-only', 'size-limit', '--json'],
+        cwd: 'head/packages/alpha',
+      },
+      { bin: 'yarn', args: ['exec', 'size-limit', '--json'], cwd: 'head/packages/beta' },
+      { bin: 'yarn', args: ['install', '--no-immutable'], cwd: 'base' },
+      {
+        bin: 'yarn',
+        args: ['run', '--top-level', '--binaries-only', 'size-limit', '--json'],
+        cwd: 'base/packages/alpha',
+      },
+      { bin: 'yarn', args: ['exec', 'size-limit', '--json'], cwd: 'base/packages/beta' },
+    ]);
+    expect(core.setFailed).not.toHaveBeenCalled();
+  });
 });
