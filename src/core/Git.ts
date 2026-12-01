@@ -118,7 +118,7 @@ async function ensureCommitAvailable(
  * Resolves the git ref/SHA to compare against.
  *
  * Priority:
- * 1. Explicit `inputBaseRef` ("false" / "none" disables base comparison)
+ * 1. Explicit `inputBaseRef` ("false" disables base comparison)
  * 2. Pull request events: if HEAD is the GitHub merge commit (HEAD^2 == PR head SHA),
  *    prefer HEAD^1 so we compare against the exact merged base; otherwise use PR base SHA.
  * 3. Push events: `payload.before` (ignoring all-zero initial-push SHA)
@@ -130,8 +130,7 @@ export async function resolveBaseRef(
   const { context, cwd, logger } = options;
   const trimmed = inputBaseRef.trim();
   if (trimmed.length > 0) {
-    const lower = trimmed.toLowerCase();
-    if (lower === 'false' || lower === 'none') {
+    if (trimmed.toLowerCase() === 'false') {
       logger?.info('Base comparison disabled via base-ref input.');
       return undefined;
     }

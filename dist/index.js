@@ -21824,7 +21824,7 @@ async function ensureCommitAvailable(baseRef, repoRoot, logger) {
 * Resolves the git ref/SHA to compare against.
 *
 * Priority:
-* 1. Explicit `inputBaseRef` ("false" / "none" disables base comparison)
+* 1. Explicit `inputBaseRef` ("false" disables base comparison)
 * 2. Pull request events: if HEAD is the GitHub merge commit (HEAD^2 == PR head SHA),
 *    prefer HEAD^1 so we compare against the exact merged base; otherwise use PR base SHA.
 * 3. Push events: `payload.before` (ignoring all-zero initial-push SHA)
@@ -21833,8 +21833,7 @@ async function resolveBaseRef(inputBaseRef, options) {
 	const { context, cwd, logger } = options;
 	const trimmed = inputBaseRef.trim();
 	if (trimmed.length > 0) {
-		const lower = trimmed.toLowerCase();
-		if (lower === "false" || lower === "none") {
+		if (trimmed.toLowerCase() === "false") {
 			logger?.info("Base comparison disabled via base-ref input.");
 			return;
 		}
@@ -31630,6 +31629,7 @@ async function run() {
 		});
 	}, { logger });
 	const report = compare(headMeasurements, baseMeasurements, { baseRef: resolvedBaseSha ?? baseRef });
+	if (report.packages.length === 0) logger.warning("No packages with size-limit configuration were found. Check the \"packages\" and \"working-directory\" inputs.");
 	const summaryMarkdown = render(report, { includeMarker: false });
 	await summary.addRaw(summaryMarkdown).write();
 	const prNumber = eventPayload.pull_request?.number;

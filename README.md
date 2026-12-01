@@ -51,7 +51,7 @@ With custom options:
 | `build-script`      | `auto`                | Build command (`auto` → root `pnpm run build` if defined, `false` skips)               |
 | `skip-head-setup`   | `false`               | Skip install/build on HEAD when already built earlier (base worktree still runs setup) |
 | `size-limit-args`   | `""`                  | Extra CLI args passed to `size-limit --json`                                           |
-| `base-ref`          | PR base commit        | Comparison ref/SHA (`false` or `none` skips base comparison)                           |
+| `base-ref`          | PR base commit        | Comparison ref/SHA (`false` skips base comparison)                                     |
 | `comment-id`        | `default`             | Marker ID for PR comment upsert                                                        |
 | `comment-mode`      | `always`              | `always` \| `on-change` \| `none`                                                      |
 | `fail-on-limit`     | `true`                | Fail when any entry exceeds its budget                                                 |

@@ -46,13 +46,13 @@ afterEach(async () => {
 });
 
 describe('Git.resolveBaseRef', () => {
-  it('honors explicit base-ref and disables on false/none', async () => {
+  it('honors explicit base-ref and disables on false', async () => {
     const { dir, baseSha } = await createTempGitRepo();
     const context = { eventName: 'push', payload: { before: baseSha } };
 
     expect(await Git.resolveBaseRef('origin/main', { context, cwd: dir })).toBe('origin/main');
     expect(await Git.resolveBaseRef('false', { context, cwd: dir })).toBeUndefined();
-    expect(await Git.resolveBaseRef('NONE', { context, cwd: dir })).toBeUndefined();
+    expect(await Git.resolveBaseRef('FALSE', { context, cwd: dir })).toBeUndefined();
   });
 
   it('ignores all-zero SHA on initial push events', async () => {

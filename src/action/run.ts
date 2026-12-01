@@ -104,6 +104,12 @@ export async function run(): Promise<void> {
     baseRef: resolvedBaseSha ?? baseRef,
   });
 
+  if (report.packages.length === 0) {
+    logger.warning(
+      'No packages with size-limit configuration were found. Check the "packages" and "working-directory" inputs.',
+    );
+  }
+
   // 4. Write GitHub Step Summary (always, even on push events or fork PRs)
   const summaryMarkdown = Markdown.render(report, { includeMarker: false });
   await core.summary.addRaw(summaryMarkdown).write();

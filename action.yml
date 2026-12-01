@@ -38,7 +38,7 @@ inputs:
   base-ref:
     description: >-
       Git ref/SHA to compare against. Defaults to PR base commit (or push before SHA).
-      Set to "false" or "none" to skip base comparison and only check budgets on HEAD.
+      Set to "false" to skip base comparison and only check budgets on HEAD.
     required: false
     default: ''
   comment-id:
