@@ -21395,12 +21395,15 @@ const SizeLimitOutputSchema = /* @__PURE__ */ union([/* @__PURE__ */ object({ er
 }))]);
 // src/schemas/workspace.ts
 const NonEmptyTrimmedStringSchema = /* @__PURE__ */ pipe(/* @__PURE__ */ string(), /* @__PURE__ */ trim(), /* @__PURE__ */ nonEmpty());
+const WorkspacePatternsSchema = /* @__PURE__ */ pipe(/* @__PURE__ */ array(/* @__PURE__ */ fallback(/* @__PURE__ */ pipe(/* @__PURE__ */ string(), /* @__PURE__ */ trim()), "")), /* @__PURE__ */ transform((items) => items.filter((item) => item.length > 0)));
 const PackageJsonSchema = /* @__PURE__ */ object({
 	name: /* @__PURE__ */ fallback(/* @__PURE__ */ optional(NonEmptyTrimmedStringSchema), void 0),
 	"size-limit": /* @__PURE__ */ optional(/* @__PURE__ */ unknown()),
+	workspaces: /* @__PURE__ */ fallback(/* @__PURE__ */ optional(/* @__PURE__ */ union([WorkspacePatternsSchema, /* @__PURE__ */ pipe(/* @__PURE__ */ object({ packages: /* @__PURE__ */ optional(/* @__PURE__ */ fallback(WorkspacePatternsSchema, [])) }), /* @__PURE__ */ transform((obj) => obj.packages ?? []))])), void 0),
 	scripts: /* @__PURE__ */ fallback(/* @__PURE__ */ optional(/* @__PURE__ */ object({ build: /* @__PURE__ */ fallback(/* @__PURE__ */ optional(NonEmptyTrimmedStringSchema), void 0) })), void 0)
 });
-const PnpmWorkspaceSchema = /* @__PURE__ */ object({ packages: /* @__PURE__ */ optional(/* @__PURE__ */ fallback(/* @__PURE__ */ pipe(/* @__PURE__ */ array(/* @__PURE__ */ fallback(/* @__PURE__ */ pipe(/* @__PURE__ */ string(), /* @__PURE__ */ trim()), "")), /* @__PURE__ */ transform((items) => items.filter((item) => item.length > 0))), [])) });
+const PnpmWorkspaceSchema = /* @__PURE__ */ object({ packages: /* @__PURE__ */ optional(/* @__PURE__ */ fallback(WorkspacePatternsSchema, [])) });
+const LernaJsonSchema = /* @__PURE__ */ object({ packages: /* @__PURE__ */ fallback(/* @__PURE__ */ optional(WorkspacePatternsSchema), void 0) });
 // src/core/Markdown.ts
 const MAX_COMMENT_LENGTH = 65e3;
 function sanitizeCommentId(commentId) {
@@ -31436,21 +31439,33 @@ async function findConfig(dir) {
 	if (pkgJson && pkgJson["size-limit"] !== void 0 && pkgJson["size-limit"] !== null) return "package.json";
 	for (const configFile of CONFIG_FILES) if (await pathExists(path.join(dir, configFile))) return configFile;
 }
-async function readPnpmPatterns(rootDir) {
+async function readPnpmWorkspacePatterns(rootDir) {
 	const workspacePath = path.join(rootDir, "pnpm-workspace.yaml");
 	if (!await pathExists(workspacePath)) return;
 	const raw = await readFile(workspacePath, "utf8");
 	const result = /* @__PURE__ */ safeParse(PnpmWorkspaceSchema, (0, import_dist.parse)(raw));
 	return result.success ? result.output.packages ?? [] : [];
 }
+async function readLernaPatterns(rootDir) {
+	try {
+		const raw = await readFile(path.join(rootDir, "lerna.json"), "utf8");
+		const result = /* @__PURE__ */ safeParse(LernaJsonSchema, JSON.parse(raw));
+		return result.success ? result.output.packages : void 0;
+	} catch {
+		return;
+	}
+}
+async function readWorkspacePatterns(rootDir, preferredPackageManager) {
+	if (preferredPackageManager === "pnpm") return await readPnpmWorkspacePatterns(rootDir) ?? (await readPackageJson(rootDir))?.workspaces ?? await readLernaPatterns(rootDir);
+	const packageJsonPatterns = (await readPackageJson(rootDir))?.workspaces;
+	if (packageJsonPatterns === void 0) return await readPnpmWorkspacePatterns(rootDir) ?? await readLernaPatterns(rootDir);
+	if (preferredPackageManager === void 0 && await pathExists(path.join(rootDir, "pnpm-lock.yaml"))) return await readPnpmWorkspacePatterns(rootDir) ?? packageJsonPatterns;
+	return packageJsonPatterns;
+}
 function normalizeRelativePath(rootDir, targetDir) {
 	const rel = path.relative(rootDir, targetDir);
 	if (rel === "" || rel === ".") return ".";
 	return rel.split(path.sep).join("/");
-}
-function isRootPattern(pattern) {
-	const cleaned = pattern.replace(/^\.\//, "").replace(/\/+$/, "");
-	return cleaned === "" || cleaned === ".";
 }
 function parsePackagesInput(packagesInput) {
 	return packagesInput.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0 && !line.startsWith("#"));
@@ -31461,14 +31476,12 @@ async function resolveCandidateDirectories(rootDir, patterns, includeRootByDefau
 	let rootExplicitlyIncluded = false;
 	let rootExplicitlyExcluded = false;
 	for (const rawPattern of patterns) {
-		if (rawPattern.startsWith("!")) {
-			const inner = rawPattern.slice(1).trim();
-			if (isRootPattern(inner)) rootExplicitlyExcluded = true;
-			else if (inner.length > 0) globPatterns.push(`!${inner.replace(/\/+$/, "")}`);
-			continue;
-		}
-		if (isRootPattern(rawPattern)) rootExplicitlyIncluded = true;
-		else globPatterns.push(rawPattern.replace(/\/+$/, ""));
+		const negated = rawPattern.startsWith("!");
+		const normalized = (negated ? rawPattern.slice(1).trim() : rawPattern).replace(/^\.\//, "").replace(/\/+$/, "");
+		if (normalized === "" || normalized === ".") {
+			if (negated) rootExplicitlyExcluded = true;
+			else rootExplicitlyIncluded = true;
+		} else globPatterns.push(negated ? `!${normalized}` : normalized);
 	}
 	if ((rootExplicitlyIncluded || includeRootByDefault) && !rootExplicitlyExcluded) resolved.add(path.resolve(rootDir));
 	if (globPatterns.some((p) => !p.startsWith("!"))) {
@@ -31478,7 +31491,11 @@ async function resolveCandidateDirectories(rootDir, patterns, includeRootByDefau
 			expandDirectories: false,
 			absolute: true,
 			dot: false,
-			ignore: ["**/node_modules/**", "**/.git/**"]
+			ignore: [
+				"**/node_modules/**",
+				"**/.git/**",
+				"**/.yarn/**"
+			]
 		});
 		for (const match of matches) resolved.add(path.resolve(match));
 	}
@@ -31495,13 +31512,13 @@ async function resolveCandidateDirectories(rootDir, patterns, includeRootByDefau
 * that define a size-limit configuration.
 */
 async function discover(rootDir, options = {}) {
-	const { packages: packagesInput = "auto", logger } = options;
+	const { packages: packagesInput = "auto", preferredPackageManager, logger } = options;
 	const absRoot = path.resolve(rootDir);
 	const trimmedInput = packagesInput.trim();
 	const isAuto = trimmedInput === "" || trimmedInput === "auto";
 	let candidateDirs;
 	if (isAuto) {
-		const workspacePatterns = await readPnpmPatterns(absRoot);
+		const workspacePatterns = await readWorkspacePatterns(absRoot, preferredPackageManager);
 		if (workspacePatterns === void 0) candidateDirs = [absRoot];
 		else candidateDirs = await resolveCandidateDirectories(absRoot, workspacePatterns, true);
 	} else candidateDirs = await resolveCandidateDirectories(absRoot, parsePackagesInput(trimmedInput), false);
