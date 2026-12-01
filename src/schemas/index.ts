@@ -14,6 +14,10 @@ export {
 export {
   LernaJsonSchema,
   PackageJsonSchema,
+  PackageManagerInputSchema,
+  PackageManagerNameSchema,
   PnpmWorkspaceSchema,
   type PackageJson,
+  type PackageManagerInput,
+  type PackageManagerName,
 } from './workspace.js';

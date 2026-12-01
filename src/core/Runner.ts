@@ -1,10 +1,23 @@
-import { getExecOutput } from '@actions/exec';
+import path from 'node:path';
+import { getExecOutput, type ExecOptions, type ExecOutput } from '@actions/exec';
 import { createSanitizedChildEnv } from '../internal/env.js';
-import { hasRootBuildScript } from '../internal/packageJson.js';
+import {
+  hasPackageDependency,
+  hasRootBuildScript,
+  readPackageJson,
+  type PackageJson,
+} from '../internal/packageJson.js';
 import { parseSizeLimitOutput } from '../internal/sizeLimit.js';
 import type { SizeLimitEntry } from '../schemas/index.js';
 import type { Logger } from './Logger.js';
+import * as PackageManager from './PackageManager.js';
 import type * as Workspace from './Workspace.js';
+
+export type ExecFn = (
+  commandLine: string,
+  args?: string[],
+  options?: ExecOptions,
+) => Promise<ExecOutput>;
 
 export type EntryResult = SizeLimitEntry;
 
@@ -15,13 +28,18 @@ export type Measurement = {
   entries: EntryResult[];
 };
 
-async function runShell(command: string, cwd: string, logger?: Logger): Promise<void> {
+async function runShell(
+  command: string,
+  cwd: string,
+  exec: ExecFn,
+  logger?: Logger,
+): Promise<void> {
   logger?.info(`$ ${command} (cwd: ${cwd})`);
   const isWin = process.platform === 'win32';
   const shell = isWin ? 'cmd' : 'sh';
   const shellArgs = isWin ? ['/d', '/s', '/c', command] : ['-c', command];
 
-  const result = await getExecOutput(shell, shellArgs, {
+  const result = await exec(shell, shellArgs, {
     cwd,
     env: createSanitizedChildEnv(),
     ignoreReturnCode: true,
@@ -36,16 +54,24 @@ async function runShell(command: string, cwd: string, logger?: Logger): Promise<
 }
 
 /**
- * Installs dependencies and runs the build script in a pnpm workspace root.
+ * Installs dependencies and runs the build script in the workspace root.
  * Evaluated independently for head and base worktrees.
  */
 export async function prepare(dir: string, options: prepare.Options): Promise<void> {
-  const { installScript, buildScript, logger } = options;
+  const { installScript, buildScript, packageManager, exec = getExecOutput, logger } = options;
+  let detectedPm = packageManager;
+  const getPm = async (): Promise<PackageManager.Detected> => {
+    detectedPm ??= await PackageManager.detect(dir, { logger });
+    return detectedPm;
+  };
 
   const install = installScript.trim();
   if (install.toLowerCase() !== 'false') {
-    const cmd = install === '' || install === 'auto' ? 'pnpm install --frozen-lockfile' : install;
-    const runInstall = () => runShell(cmd, dir, logger);
+    const cmd =
+      install === '' || install === 'auto'
+        ? PackageManager.resolveInstallCommand(await getPm())
+        : install;
+    const runInstall = () => runShell(cmd, dir, exec, logger);
     if (logger?.group) {
       await logger.group(`Install dependencies (${dir})`, runInstall);
     } else {
@@ -58,7 +84,7 @@ export async function prepare(dir: string, options: prepare.Options): Promise<vo
     let cmd: string | undefined;
     if (build === '' || build === 'auto') {
       if (await hasRootBuildScript(dir)) {
-        cmd = 'pnpm run build';
+        cmd = PackageManager.resolveBuildCommand(await getPm());
       } else {
         logger?.info(`No root "build" script found in ${dir}/package.json; skipping build.`);
       }
@@ -68,7 +94,7 @@ export async function prepare(dir: string, options: prepare.Options): Promise<vo
 
     if (cmd) {
       const buildCmd = cmd;
-      const runBuild = () => runShell(buildCmd, dir, logger);
+      const runBuild = () => runShell(buildCmd, dir, exec, logger);
       if (logger?.group) {
         await logger.group(`Build workspace (${dir})`, runBuild);
       } else {
@@ -82,29 +108,68 @@ export declare namespace prepare {
   type Options = {
     installScript: string;
     buildScript: string;
+    packageManager?: PackageManager.Detected;
+    exec?: ExecFn;
     logger?: Logger;
   };
 }
 
+function resolveWorkspaceRoot(pkg: Workspace.Package): string {
+  if (pkg.relativePath === '' || pkg.relativePath === '.') return path.resolve(pkg.dir);
+
+  const upSegments = pkg.relativePath
+    .split('/')
+    .filter((segment) => segment !== '' && segment !== '.')
+    .map(() => '..');
+  return path.resolve(pkg.dir, ...upSegments);
+}
+
 async function measureOne(
   pkg: Workspace.Package,
-  extraArgs: string[],
-  logger?: Logger,
+  { extraArgs = [], packageManager, exec = getExecOutput, logger }: measure.Options,
+  rootPmCache: Map<string, Promise<PackageManager.Detected>>,
+  getRootPkgJson: (rootDir: string) => Promise<PackageJson | undefined>,
 ): Promise<Measurement> {
-  const filteredExtra = extraArgs.filter((arg) => arg !== '--json');
-  const cmdArgs = ['--silent', 'exec', 'size-limit', '--json', ...filteredExtra];
-
   const run = async (): Promise<Measurement> => {
     logger?.info(`Measuring ${pkg.displayName} (${pkg.relativePath}, config: ${pkg.configFile})`);
+    const absPkgDir = path.resolve(pkg.dir);
+    const rootDir = resolveWorkspaceRoot(pkg);
+    let pm = packageManager;
+    if (!pm) {
+      let rootDetection = rootPmCache.get(rootDir);
+      if (!rootDetection) {
+        rootDetection = PackageManager.detect(rootDir, { logger });
+        rootPmCache.set(rootDir, rootDetection);
+      }
+      const rootPm = await rootDetection;
+      pm =
+        rootDir === absPkgDir || rootPm.source !== 'default'
+          ? rootPm
+          : await PackageManager.detect(absPkgDir, { logger });
+    }
 
-    const result = await getExecOutput('pnpm', cmdArgs, {
-      cwd: pkg.dir,
-      env: createSanitizedChildEnv(),
-      silent: true,
-      ignoreReturnCode: true,
+    let preferRootBinary = false;
+    if (absPkgDir !== rootDir && pm.name === 'yarn' && pm.yarnVariant === 'berry') {
+      const [childPkgJson, rootPkgJson] = await Promise.all([
+        readPackageJson(absPkgDir),
+        getRootPkgJson(rootDir),
+      ]);
+      preferRootBinary =
+        !hasPackageDependency(childPkgJson, 'size-limit') &&
+        hasPackageDependency(rootPkgJson, 'size-limit');
+    }
+    const { command, args } = PackageManager.resolveSizeLimitCommand(pm, extraArgs, {
+      preferRootBinary,
     });
 
+    let result: ExecOutput | undefined;
     try {
+      result = await exec(command, args, {
+        cwd: pkg.dir,
+        env: createSanitizedChildEnv(),
+        silent: true,
+        ignoreReturnCode: true,
+      });
       const entries = parseSizeLimitOutput(result.stdout, result.exitCode);
       logger?.info(
         `Measured ${entries.length} entr${entries.length === 1 ? 'y' : 'ies'} in ${pkg.displayName}`,
@@ -117,9 +182,11 @@ async function measureOne(
       };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      const stderr = result.stderr.trim();
+      const exit = result ? `, exit ${result.exitCode}` : '';
+      const stderr = result?.stderr.trim();
       throw new Error(
-        `Failed to measure package "${pkg.displayName}" (${pkg.relativePath}, exit ${result.exitCode}): ${message}${stderr ? `\nstderr:\n${stderr}` : ''}`,
+        `Failed to measure package "${pkg.displayName}" (${pkg.relativePath}${exit}): ${message}${stderr ? `\nstderr:\n${stderr}` : ''}`,
+        { cause: err },
       );
     }
   };
@@ -137,10 +204,19 @@ export async function measure(
   packages: Workspace.Package[],
   options: measure.Options = {},
 ): Promise<Measurement[]> {
-  const { extraArgs = [], logger } = options;
   const results: Measurement[] = [];
+  const rootPmCache = new Map<string, Promise<PackageManager.Detected>>();
+  const rootPkgJsonCache = new Map<string, Promise<PackageJson | undefined>>();
+  const getRootPkgJson = (rootDir: string): Promise<PackageJson | undefined> => {
+    let pkgJson = rootPkgJsonCache.get(rootDir);
+    if (!pkgJson) {
+      pkgJson = readPackageJson(rootDir);
+      rootPkgJsonCache.set(rootDir, pkgJson);
+    }
+    return pkgJson;
+  };
   for (const pkg of packages) {
-    results.push(await measureOne(pkg, extraArgs, logger));
+    results.push(await measureOne(pkg, options, rootPmCache, getRootPkgJson));
   }
   return results;
 }
@@ -148,6 +224,8 @@ export async function measure(
 export declare namespace measure {
   type Options = {
     extraArgs?: string[];
+    packageManager?: PackageManager.Detected;
+    exec?: ExecFn;
     logger?: Logger;
   };
 }
