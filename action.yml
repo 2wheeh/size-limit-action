@@ -1,4 +1,4 @@
-name: 'Size Limit Monorepo'
+name: 'Modern Size Limit Action'
 description: 'Zero-config bundle size tracking and PR reporting for single repos and monorepos using size-limit'
 branding:
   icon: 'package'
