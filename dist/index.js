@@ -21543,6 +21543,24 @@ function getHttpStatus(error) {
 	const parsed = /* @__PURE__ */ safeParse(HttpErrorSchema, error);
 	return parsed.success ? parsed.output.status : void 0;
 }
+async function resolveAuthenticatedLogin(octokit) {
+	if (!octokit.rest.users?.getAuthenticated) return;
+	try {
+		const { data } = await octokit.rest.users.getAuthenticated();
+		return data.login || void 0;
+	} catch {
+		return;
+	}
+}
+function hasLeadingMarker(body, marker) {
+	return typeof body === "string" && body.trimStart().startsWith(marker);
+}
+function isOwnedComment(comment, authenticatedLogin) {
+	const user = comment.user;
+	if (!user) return false;
+	if (authenticatedLogin) return user.login === authenticatedLogin;
+	return user.type === "Bot" || user.login === "github-actions[bot]";
+}
 /**
 * Creates or updates a PR comment identified by a hidden HTML marker.
 *
@@ -21565,12 +21583,13 @@ async function upsert(params) {
 	const octokit = params.octokit ?? getOctokit(token);
 	const marker = buildMarker(commentId);
 	try {
+		const authenticatedLogin = await resolveAuthenticatedLogin(octokit);
 		const existing = (await octokit.paginate(octokit.rest.issues.listComments, {
 			owner,
 			repo,
 			issue_number: prNumber,
 			per_page: 100
-		})).find((c) => typeof c.body === "string" && c.body.includes(marker));
+		})).find((c) => hasLeadingMarker(c.body, marker) && isOwnedComment(c, authenticatedLogin));
 		if (commentMode === "on-change" && !hasChanges && !existing) {
 			logger?.info("No bundle size changes detected and no prior comment exists; skipping comment.");
 			return;

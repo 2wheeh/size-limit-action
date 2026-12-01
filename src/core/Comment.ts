@@ -27,17 +27,52 @@ export type Octokit = {
         body: string;
       }) => Promise<{ data: { id: number } }>;
     };
+    users?: {
+      getAuthenticated?: () => Promise<{ data: { login: string } }>;
+    };
   };
 };
 
 type IssueComment = {
   id: number;
   body?: string | null;
+  user?: {
+    login?: string | null;
+    type?: string | null;
+  } | null;
 };
 
 function getHttpStatus(error: unknown): number | undefined {
   const parsed = v.safeParse(HttpErrorSchema, error);
   return parsed.success ? parsed.output.status : undefined;
+}
+
+async function resolveAuthenticatedLogin(octokit: Octokit): Promise<string | undefined> {
+  if (!octokit.rest.users?.getAuthenticated) {
+    return undefined;
+  }
+  try {
+    const { data } = await octokit.rest.users.getAuthenticated();
+    return data.login || undefined;
+  } catch {
+    // Installation tokens (e.g. GITHUB_TOKEN / GitHub App) cannot call /user (HTTP 403)
+    return undefined;
+  }
+}
+
+function hasLeadingMarker(body: string | null | undefined, marker: string): boolean {
+  return typeof body === 'string' && body.trimStart().startsWith(marker);
+}
+
+function isOwnedComment(comment: IssueComment, authenticatedLogin: string | undefined): boolean {
+  const user = comment.user;
+  if (!user) {
+    return false;
+  }
+  if (authenticatedLogin) {
+    return user.login === authenticatedLogin;
+  }
+  return user.type === 'Bot' || user.login === 'github-actions[bot]';
 }
 
 /**
@@ -66,6 +101,7 @@ export async function upsert(params: upsert.Parameters): Promise<number | undefi
   const marker = Markdown.buildMarker(commentId);
 
   try {
+    const authenticatedLogin = await resolveAuthenticatedLogin(octokit);
     const comments = await octokit.paginate<IssueComment>(octokit.rest.issues.listComments, {
       owner,
       repo,
@@ -73,7 +109,9 @@ export async function upsert(params: upsert.Parameters): Promise<number | undefi
       per_page: 100,
     });
 
-    const existing = comments.find((c) => typeof c.body === 'string' && c.body.includes(marker));
+    const existing = comments.find(
+      (c) => hasLeadingMarker(c.body, marker) && isOwnedComment(c, authenticatedLogin),
+    );
 
     if (commentMode === 'on-change' && !hasChanges && !existing) {
       logger?.info(
