@@ -11,4 +11,9 @@ export {
   SizeLimitOutputSchema,
   type SizeLimitEntry,
 } from './sizeLimit.js';
-export { PackageJsonSchema, PnpmWorkspaceSchema, type PackageJson } from './workspace.js';
+export {
+  LernaJsonSchema,
+  PackageJsonSchema,
+  PnpmWorkspaceSchema,
+  type PackageJson,
+} from './workspace.js';

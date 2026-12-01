@@ -4,7 +4,7 @@ import { glob } from 'tinyglobby';
 import * as v from 'valibot';
 import { parse as parseYaml } from 'yaml';
 import { readPackageJson } from '../internal/packageJson.js';
-import { PnpmWorkspaceSchema } from '../schemas/index.js';
+import { LernaJsonSchema, PnpmWorkspaceSchema } from '../schemas/index.js';
 import type { Logger } from './Logger.js';
 
 /**
@@ -60,7 +60,7 @@ async function findConfig(dir: string): Promise<string | undefined> {
   return undefined;
 }
 
-async function readPnpmPatterns(rootDir: string): Promise<string[] | undefined> {
+async function readPnpmWorkspacePatterns(rootDir: string): Promise<string[] | undefined> {
   const workspacePath = path.join(rootDir, 'pnpm-workspace.yaml');
   if (!(await pathExists(workspacePath))) {
     return undefined;
@@ -71,17 +71,49 @@ async function readPnpmPatterns(rootDir: string): Promise<string[] | undefined> 
   return result.success ? (result.output.packages ?? []) : [];
 }
 
+async function readLernaPatterns(rootDir: string): Promise<string[] | undefined> {
+  try {
+    const raw = await readFile(path.join(rootDir, 'lerna.json'), 'utf8');
+    const result = v.safeParse(LernaJsonSchema, JSON.parse(raw));
+    return result.success ? result.output.packages : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function readWorkspacePatterns(
+  rootDir: string,
+  preferredPackageManager: discover.Options['preferredPackageManager'],
+): Promise<string[] | undefined> {
+  if (preferredPackageManager === 'pnpm') {
+    return (
+      (await readPnpmWorkspacePatterns(rootDir)) ??
+      (await readPackageJson(rootDir))?.workspaces ??
+      (await readLernaPatterns(rootDir))
+    );
+  }
+
+  const packageJsonPatterns = (await readPackageJson(rootDir))?.workspaces;
+  if (packageJsonPatterns === undefined) {
+    return (await readPnpmWorkspacePatterns(rootDir)) ?? (await readLernaPatterns(rootDir));
+  }
+
+  if (
+    preferredPackageManager === undefined &&
+    (await pathExists(path.join(rootDir, 'pnpm-lock.yaml')))
+  ) {
+    return (await readPnpmWorkspacePatterns(rootDir)) ?? packageJsonPatterns;
+  }
+
+  return packageJsonPatterns;
+}
+
 function normalizeRelativePath(rootDir: string, targetDir: string): string {
   const rel = path.relative(rootDir, targetDir);
   if (rel === '' || rel === '.') {
     return '.';
   }
   return rel.split(path.sep).join('/');
-}
-
-function isRootPattern(pattern: string): boolean {
-  const cleaned = pattern.replace(/^\.\//, '').replace(/\/+$/, '');
-  return cleaned === '' || cleaned === '.';
 }
 
 function parsePackagesInput(packagesInput: string): string[] {
@@ -102,20 +134,18 @@ async function resolveCandidateDirectories(
   let rootExplicitlyExcluded = false;
 
   for (const rawPattern of patterns) {
-    if (rawPattern.startsWith('!')) {
-      const inner = rawPattern.slice(1).trim();
-      if (isRootPattern(inner)) {
-        rootExplicitlyExcluded = true;
-      } else if (inner.length > 0) {
-        globPatterns.push(`!${inner.replace(/\/+$/, '')}`);
-      }
-      continue;
-    }
+    const negated = rawPattern.startsWith('!');
+    const raw = negated ? rawPattern.slice(1).trim() : rawPattern;
+    const normalized = raw.replace(/^\.\//, '').replace(/\/+$/, '');
 
-    if (isRootPattern(rawPattern)) {
-      rootExplicitlyIncluded = true;
+    if (normalized === '' || normalized === '.') {
+      if (negated) {
+        rootExplicitlyExcluded = true;
+      } else {
+        rootExplicitlyIncluded = true;
+      }
     } else {
-      globPatterns.push(rawPattern.replace(/\/+$/, ''));
+      globPatterns.push(negated ? `!${normalized}` : normalized);
     }
   }
 
@@ -131,7 +161,7 @@ async function resolveCandidateDirectories(
       expandDirectories: false,
       absolute: true,
       dot: false,
-      ignore: ['**/node_modules/**', '**/.git/**'],
+      ignore: ['**/node_modules/**', '**/.git/**', '**/.yarn/**'],
     });
     for (const match of matches) {
       resolved.add(path.resolve(match));
@@ -155,7 +185,7 @@ export async function discover(
   rootDir: string,
   options: discover.Options = {},
 ): Promise<Package[]> {
-  const { packages: packagesInput = 'auto', logger } = options;
+  const { packages: packagesInput = 'auto', preferredPackageManager, logger } = options;
   const absRoot = path.resolve(rootDir);
   const trimmedInput = packagesInput.trim();
   const isAuto = trimmedInput === '' || trimmedInput === 'auto';
@@ -163,7 +193,7 @@ export async function discover(
   let candidateDirs: string[];
 
   if (isAuto) {
-    const workspacePatterns = await readPnpmPatterns(absRoot);
+    const workspacePatterns = await readWorkspacePatterns(absRoot, preferredPackageManager);
     if (workspacePatterns === undefined) {
       candidateDirs = [absRoot];
     } else {
@@ -221,6 +251,7 @@ export async function discover(
 export declare namespace discover {
   type Options = {
     packages?: string;
+    preferredPackageManager?: 'pnpm' | 'npm' | 'yarn' | 'bun';
     logger?: Logger;
   };
 }
